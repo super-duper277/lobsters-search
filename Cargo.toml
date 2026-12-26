@@ -1,0 +1,44 @@
+[workspace]
+members = ["web"]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+
+[package]
+name = "lobsters-search"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+fst = { version = "0.4", features = ["levenshtein"] }
+miniz_oxide = "0.8"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
+clap = { version = "4", features = ["derive"] }
+html-escape = "0.2"
+tempfile = "3"
+ureq = "3"
+walkdir = "2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = true
+panic = "abort"

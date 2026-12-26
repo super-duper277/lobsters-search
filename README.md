@@ -1,0 +1,249 @@
+# Lobsters Search
+
+A static, English-language search engine for Lobsters discussions. A native Rust CLI
+collects stories and builds a compressed index. The site loads that index once and
+searches it in a WebAssembly worker. No query API, database, or scheduled service
+is required. Queries live in the URL fragment, not in requests to the host.
+
+## Try it without collecting any data
+
+Use stable Rust via rustup and the normal native C/C++ build tools for your platform
+(MSVC Build Tools on Windows, Xcode command line tools on macOS, or a C compiler
+on Linux). The web builder uses the workspace's locked wasm-bindgen version, not
+a separately installed CLI.
+This workspace defaults to one Cargo build job to limit peak memory use. On
+machines with ample commit headroom, override it with `-j N` or `CARGO_BUILD_JOBS`.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo run --locked -- index --data tests
+cargo run --locked -p build-web
+python -m http.server 8000 --bind 127.0.0.1 --directory dist
+```
+
+Open http://127.0.0.1:8000/ (use `python3` where appropriate, or any static
+HTTP server with Wasm support). Try `golang 1.29`, `blood.example`, `blodo`,
+or `bytecode`. The four test stories and IDs are fictional; their links are for
+testing, not real discussions. Replace the sample index before publishing.
+
+## Collect and index real discussions
+
+Point `--data` at a separate archive checkout. The default `data` directory
+is ignored by this project. Run each command once, in order, from the project root:
+
+```sh
+cargo run --release --locked -- ingest --data data
+cargo run --release --locked -- index --data data
+```
+
+1. **Ingest** reads `newest.json` and `hottest.json`, deduplicates their
+   short IDs, and fetches `https://lobste.rs/s/<short_id>.json` once per ID.
+   Each detail response already contains the story and its comments. It saves the
+   complete, unmodified JSON under `YYYY/MM/DD/<short_id>.json` using the story's
+   UTC creation date. A repeat poll replaces changed snapshots, even if the comment
+   count is unchanged. Stories leaving both feeds stay on disk but stop refreshing.
+   There is no deletion, backfill, or polling loop. A missing story (404/410)
+   is skipped. Other failures stop the run; previously saved files survive
+   and the next run can retry.
+2. **Index** is offline. It recursively reads non-hidden `.json` files, including
+   historical snapshots in the same format, and atomically replaces `dist/index.bin`
+   (or `--output PATH`). Empty archives, malformed stories, and duplicate IDs
+   fail without replacing a good index. Keep one current snapshot per ID.
+3. **Build the site** with `cargo run --locked -p build-web`. This writes the page,
+   worker, JavaScript bindings, and Wasm to `dist` without touching `index.bin`.
+   Rebuild the site when the code changes, not for each data refresh.
+
+For automation, build once with `cargo build --release --locked` and invoke the
+`lobsters-search` executable in the release output directory. Use absolute paths
+for `--data` and `--output` when your scheduler has a different working directory.
+The CLI does not schedule itself or commit the archive. On macOS, Shortcuts
+supplies the schedule and calls one script to refresh and publish.
+
+### Request limits
+
+Both feeds and all story requests share one synchronous client. It waits **three
+seconds after each response**, including after a skipped story. Two non-overlapping
+25-story feeds take 52 requests, or about 2.5 minutes plus network time.
+The [published per-IP limits](https://github.com/lobsters/lobsters/blob/main/config/initializers/rack_attack.rb)
+are 4/second, 30/minute, 100/10 minutes and 400/hour. The client waits longer
+if a single run would exceed either longer window. Don't overlap runs or run
+other collectors on the same IP without accounting for their traffic.
+
+HTTP 429 ends the entire poll immediately, with no automatic retry. The CLI
+reports `Retry-After` and `RateLimit-Reset` when present. Wait for the server's
+reset before starting another run.
+
+## macOS Shortcuts and GitHub Pages
+
+The Mac keeps the raw JSON in `$HOME/lobsters-search-data`. The installer creates
+that directory if needed. To include earlier history, copy the existing year
+directories into it before the first run. The scripts neither upload nor commit
+the raw files. The index and the site are public, even when the source repository
+is private. The index includes titles, scores, normalized links, tags, timestamps
+and searchable terms, not raw comment bodies or user profiles.
+
+### 1. Prepare the Mac
+
+Push this version, including `.github/workflows/pages.yml`, to the program
+repository's default branch first. In Terminal, as the logged-in user (no sudo):
+
+```sh
+cd "$HOME/lobsters-search"
+git pull --ff-only
+xcode-select -p                    # If missing, run xcode-select --install
+rustup show                        # Install Rust via https://rustup.rs if missing
+brew install gh                    # Or brew upgrade gh for an existing install
+```
+
+The setup script below handles GitHub sign-in. You don't need to change the
+active account for your other projects. Only setup and app builds need Cargo.
+
+### 2. Choose one destination for both releases and Pages
+
+**If your plan supports Pages from private repositories**, use
+`super-duper277/lobsters-search` directly. No second repo or local Wasm
+toolchain is needed. Actions builds the app and caches it separately from the index.
+
+**On GitHub Free**, keep the source private. In the intended browser profile,
+create an empty public repository named `super-duper277/lobsters-search-pages`.
+From the private checkout, run the following once, using a new directory and
+your normal Git access to that account. The export copies only the prebuilt app,
+workflow and Wasm smoke test.
+
+```sh
+rustup target add wasm32-unknown-unknown
+site="$HOME/lobsters-search-pages"
+mkdir "$site"
+git -C "$site" init -b main
+bash scripts/export-pages.sh "$site"
+git -C "$site" add .github/workflows/pages.yml tests/wasm.mjs dist/index.html dist/worker.js dist/search.js dist/search_bg.wasm
+git -C "$site" commit -m "Publish static Lobsters search app"
+git -C "$site" remote add origin https://super-duper277@github.com/super-duper277/lobsters-search-pages.git
+git -C "$site" push -u origin main
+```
+
+In the chosen destination, enable Actions and select **Settings > Pages > Build
+and deployment > Source > GitHub Actions**. Use a repository that allows mutable
+releases. Reserve the tag `current` for this job. No release needs to be created
+by hand. Immutable releases cannot replace assets.
+
+### 3. Authorize one GitHub account and build the CLI
+
+From `$HOME/lobsters-search`, run **one** command for the destination you selected:
+
+```sh
+# Private repo with Pages support (the default):
+bash scripts/install-macos.sh super-duper277/lobsters-search super-duper277
+# OR separate public site:
+bash scripts/install-macos.sh super-duper277/lobsters-search-pages super-duper277
+```
+
+The last argument is the exact GitHub login, not the macOS username. It defaults
+to the repository owner. The installer requests a one-time device code using
+`gh auth login --web --clipboard` if a verified login isn't already available.
+It prints and copies the code without launching the default browser. Open
+https://github.com/login/device in the browser **profile** signed in to that
+account, verify the username and GitHub CLI request, and enter the code there.
+Keep Terminal open until setup finishes.
+
+The installer checks the workflow and Pages settings, builds the CLI, and makes
+`scripts/refresh.sh` executable. It does **not** start a poll or install a scheduler.
+The account must be allowed to manage releases and run workflows. The job uses a
+dedicated GitHub CLI config directory under
+`~/Library/Application Support/lobsters-search/gh`. It ignores inherited
+`GH_TOKEN` and `GITHUB_TOKEN`, requires Keychain-backed authentication, and checks
+the account returned by GitHub before uploading. It never runs `gh auth switch`.
+
+Only initial authorization needs a browser. Current GitHub CLI versions refresh
+supported expiring credentials automatically. If access is revoked or the login
+expires, rerun the same setup command. If `gh` warns that it fell back to a plain
+text file, fix Keychain access before using the automation. No certificate, SSH
+key, or token pasted into Shortcuts is needed. The CLI authorization belongs to
+the user, not a single repository. For a separate service identity with tightly
+scoped access, a GitHub App would use short-lived installation tokens instead.
+
+### 4. Create one Shortcut
+
+Add **Run Shell Script** in macOS Shortcuts, select `/bin/bash`, and enter only:
+
+```sh
+/Users/user/lobsters-search/scripts/refresh.sh
+```
+
+Run the Shortcut once while signed in and approve any macOS permission prompts.
+Set your time-of-day automations to run this same Shortcut at **00:00, 06:00,
+12:00 and 18:00**. No Terminal session, browser, arguments, or shell profile are
+needed. If you previously installed the old LaunchAgent, disable it first to
+avoid double polling:
+
+```sh
+launchctl bootout "gui/$(id -u)/local.lobsters-search"
+rm "$HOME/Library/LaunchAgents/local.lobsters-search.plist"
+```
+
+`scripts/refresh.sh` ingests, then rebuilds `dist/index.bin` from the entire archive.
+It creates the `current` release once and replaces just its `index.bin` asset on
+later runs. Replacing an asset does not fire a release publication event, so the
+script explicitly dispatches **Publish search** on the default branch. The workflow
+downloads the asset, loads it with Wasm, and deploys only `dist`. The browser fetches
+everything from Pages, without a GitHub token or cross-origin requests.
+
+### 5. Monitor and maintain
+
+```sh
+tail -f "$HOME/Library/Logs/lobsters-search.log"
+```
+
+A successful Mac job means deployment was requested. Check **Actions > Publish
+search** for deployment status and **Settings > Pages** for the live URL.
+If ingest or indexing fails, nothing is uploaded. GitHub CLI's `--clobber` removes
+the old asset before uploading its replacement; a failed upload can leave the
+release without an asset, but the previously deployed site stays live. Fix the
+error and rerun the job. If only deployment failed, rerun **Publish search**
+in Actions without polling again.
+
+After changing code, pull on the Mac and rerun the installer. For a separate
+public repo, rerun the export and commit and push the updated public files
+**before** reinstalling, especially when the index format changes. The score-aware
+index requires the matching new Wasm module. Existing JSON needs no migration.
+
+To stop scheduled refreshes, disable the Shortcuts automations. This leaves
+the local archive and previously deployed site untouched.
+
+## Matching
+
+The index maps a sorted finite-state dictionary to per-discussion posting lists.
+The builder keeps the strongest field per word and discussion, using the latest
+matching comment for comment-only hits. Deleted and moderated comments are skipped.
+
+- Paste a link for normalized exact matches first, then parent or child paths,
+  then the same host and related subdomains. Scheme, `www.`, trailing slashes,
+  fragments, tracking parameters, and query parameter order are ignored.
+  Other query parameters are retained.
+- Words match titles, tags, URL components, descriptions, and comments. Use
+  `YYYY-MM-DD` for a UTC story or comment date. Alphabetic terms of four or more
+  letters support prefixes. Unknown words of 4-24 letters also allow a single
+  edit or transposition. Short names and version numbers stay exact.
+- Best match weights fields, word rarity, and query coverage. A fresh match gets
+  up to 3.5 times its base score; the bonus halves every three days. Comment hits
+  use the matching comment's time. **Newest first** sorts by story creation time.
+  The displayed points are the story's Lobsters score at its last refresh, not a
+  ranking factor. Older snapshots with no score omit the points label. Each result
+  opens the original Lobsters thread, not the external article.
+
+The whole index must fit in the browser. The current format caps the decompressed
+payload at 256 MiB. For a large archive, point the indexer at a smaller date subtree.
+Rebuild both index and Wasm when the binary format changes.
+
+## Development
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked --lib --target wasm32-unknown-unknown -- -D warnings
+cargo test --locked --workspace
+```
+
+CI runs the native checks on Windows, macOS, and Linux, and uses Node to exercise
+the generated Wasm on Linux. Node is not required for collection, indexing, or
+building the static site locally.

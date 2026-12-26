@@ -1,0 +1,19 @@
+{
+  "short_id": "demo03",
+  "score": -1,
+  "created_at": "2026-12-23T12:00:00Z",
+  "title": "What are you working on this week?",
+  "url": null,
+  "description": "<p>Tell us about your side projects.</p>",
+  "tags": ["ask"],
+  "comments": [
+    {
+      "created_at": "2026-12-23T13:00:00Z",
+      "comment": "<p>Experimenting with Blood &amp; <em>bytecode</em>.</p>"
+    },
+    {
+      "created_at": "2026-12-24T08:00:00Z",
+      "comment_plain": "I added a bytecode backend for C++."
+    }
+  ]
+}

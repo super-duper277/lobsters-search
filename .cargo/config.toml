@@ -1,0 +1,3 @@
+[build]
+# Limit peak compiler memory on high-core hosts. Override with -j or CARGO_BUILD_JOBS.
+jobs = 1

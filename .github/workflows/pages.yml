@@ -1,0 +1,58 @@
+name: Publish search
+
+on:
+  # Replacing an asset on an existing release does not fire release.published.
+  workflow_dispatch:
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pages: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/configure-pages@v5
+      - name: Cache the app separately from the changing index
+        if: hashFiles('Cargo.toml') != ''
+        id: app
+        uses: actions/cache@v5
+        with:
+          path: |
+            dist/index.html
+            dist/worker.js
+            dist/search.js
+            dist/search_bg.wasm
+          key: pages-app-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml', 'src/**', 'web/**') }}
+      - name: Build the app unless cached or already in the Pages repository
+        if: hashFiles('Cargo.toml') != '' && steps.app.outputs.cache-hit != 'true'
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo run --locked -p build-web
+      - name: Download the current index
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download current --pattern index.bin --dir dist
+      - run: node tests/wasm.mjs
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
