@@ -30,16 +30,22 @@ commit_archive() (
         git remote add origin "https://github.com/$archive_repo.git" || return 1
     fi
 
-    # Limit both staging and committing to snapshots, even if other files are staged.
-    local snapshots=':(glob)[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/*.json'
-    git add -A -- "$snapshots" || return 1
-    if git diff --cached --quiet -- "$snapshots"; then
+    # Keep the ranked feeds alongside the snapshots, excluding unrelated staged files.
+    local snapshots=(':(glob)[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/*.json')
+    local feed
+    for feed in .home-lobsters.json .home-hacker-news.json; do
+        if [[ -f "$feed" ]]; then
+            snapshots+=("$feed")
+        fi
+    done
+    git add -A -- "${snapshots[@]}" || return 1
+    if git diff --cached --quiet -- "${snapshots[@]}"; then
         return 0
     elif [[ $? -ne 1 ]]; then
         return 1
     fi
     git -c user.name="$account" -c user.email="$account@users.noreply.github.com" \
-        commit --quiet --only -m "Lobsters archive $(date -u +%Y-%m-%dT%H:%M:%SZ)" -- "$snapshots"
+        commit --quiet --only -m "Lobsters archive $(date -u +%Y-%m-%dT%H:%M:%SZ)" -- "${snapshots[@]}"
 )
 
 push_archive() (

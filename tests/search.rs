@@ -1,6 +1,6 @@
 use chrono::DateTime;
 use lobsters_search::{
-    Index,
+    Index, Source,
     build::{Builder, Story},
 };
 
@@ -28,6 +28,87 @@ fn ids<'a>(index: &'a Index, query: &str) -> Vec<&'a str> {
         .into_iter()
         .map(|hit| hit.short_id)
         .collect()
+}
+
+#[test]
+fn discussion_ids_and_permalinks_find_the_thread_not_mentions_or_its_article() {
+    let mut builder = Builder::default();
+    for (id, title, url) in [
+        (
+            "uxh33q",
+            "An appendix about LLMs",
+            "https://grug.example/appendix",
+        ),
+        (
+            "other",
+            "A mention of uxh33q and 51039205",
+            "https://news.ycombinator.com/news",
+        ),
+    ] {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "short_id": id, "title": title, "url": url, "comments": [],
+            "created_at": "2026-12-25T00:00:00Z"
+        }))
+        .unwrap();
+        builder.add(Story::parse(&bytes).unwrap()).unwrap();
+    }
+    let hn = Story::parse_hacker_news(
+        br#"{"id":51039205,"type":"story","time":1798171200,"title":"Ask HN: What are you reading?"}"#,
+        51039205,
+    ).unwrap().unwrap();
+    builder.add(hn).unwrap();
+    let index = Index::load(&builder.finish().unwrap()).unwrap();
+
+    for (query, source, id) in [
+        ("51039205", Source::HackerNews, "51039205"),
+        (
+            "https://news.ycombinator.com/item?id=51039205",
+            Source::HackerNews,
+            "51039205",
+        ),
+        (
+            "news.ycombinator.com/item?p=2&id=51039205#comments",
+            Source::HackerNews,
+            "51039205",
+        ),
+        ("uxh33q", Source::Lobsters, "uxh33q"),
+        ("  UXH33Q  ", Source::Lobsters, "uxh33q"),
+        ("lobste.rs/s/uxh33q/", Source::Lobsters, "uxh33q"),
+        (
+            "https://lobste.rs/s/uxh33q/grug_brained_ai_developer_llm_appendix",
+            Source::Lobsters,
+            "uxh33q",
+        ),
+        (
+            "https://lobste.rs/s/uxh33q/old_slug?utm_source=feed#c_123",
+            Source::Lobsters,
+            "uxh33q",
+        ),
+    ] {
+        for newest in [false, true] {
+            let results = index.search(query, 0, newest, 1);
+            assert_eq!(results.total, 1, "{query}");
+            let hit = &results.hits[0];
+            assert_eq!((hit.source, hit.short_id), (source, id), "{query}");
+        }
+    }
+    assert_eq!(ids(&index, "grug.example/appendix"), ["uxh33q"]);
+    assert_eq!(ids(&index, "reading"), ["51039205"]);
+    assert!(ids(&index, "https://news.ycombinator.com/item?id=51039206").is_empty());
+    assert!(ids(&index, "https://lobste.rs/s/51039205").is_empty());
+    assert!(ids(&index, "https://example.org/s/uxh33q").is_empty());
+    assert!(ids(&index, "uxh33").is_empty());
+}
+
+#[test]
+fn duplicate_story_cannot_redirect_the_homepage_to_an_invalid_entry() {
+    let mut builder = Builder::default();
+    let story = || Story::parse(include_bytes!("fixtures/demo01.json")).unwrap();
+    builder.set_feed(Source::Lobsters, vec!["demo01".to_string()]);
+    builder.add(story()).unwrap();
+    assert!(builder.add(story()).is_err());
+    let index = Index::load(&builder.finish().unwrap()).unwrap();
+    assert_eq!(ids(&index, ""), ["demo01"]);
 }
 
 #[test]

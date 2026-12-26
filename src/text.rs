@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use url::{Url, form_urlencoded};
 
+use crate::Source;
+
 pub(crate) fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '#' | '.' | '-'))
         .map(|s| s.trim_matches(['.', '-']).trim_start_matches(['#', '+']))
@@ -120,6 +122,26 @@ impl Address {
 
     pub fn keywords(&self) -> impl Iterator<Item = String> + '_ {
         words(&self.host).chain(words(&self.resource))
+    }
+
+    pub fn discussion(&self) -> Option<(Source, &str)> {
+        let (path, query) = self
+            .resource
+            .split_once('?')
+            .unwrap_or((&self.resource, ""));
+        match self.host.as_str() {
+            "lobste.rs" => {
+                let id = path.strip_prefix("/s/")?.split('/').next()?;
+                (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+                    .then_some((Source::Lobsters, id))
+            }
+            "news.ycombinator.com" if path == "/item" => {
+                let id = query.split('&').find_map(|pair| pair.strip_prefix("id="))?;
+                (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+                    .then_some((Source::HackerNews, id))
+            }
+            _ => None,
+        }
     }
 
     pub fn priority(&self, other: &Self) -> u8 {

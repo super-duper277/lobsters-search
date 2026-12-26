@@ -23,7 +23,8 @@ python -m http.server 8000 --bind 127.0.0.1 --directory dist
 
 Open http://127.0.0.1:8000/ (use `python3` where appropriate, or any static
 HTTP server with Wasm support). Try `golang 1.29`, `blood.example`, `blodo`,
-or `bytecode`. The five test stories and IDs are fictional; their links are for
+`bytecode`, `demo01`, or `https://news.ycombinator.com/item?id=900000001`.
+The five test stories and IDs are fictional; their links are for
 testing, not real discussions. Replace the sample index before publishing.
 
 ## Collect and index real discussions
@@ -54,11 +55,21 @@ cargo run --release --locked -- index --data data
    Missing items (404/410) are skipped. If one collector fails, `ingest` logs
    a warning and lets the refresh script rebuild from both new and previously
    saved stories. If both fail, it exits unsuccessfully before publication.
+
+   Each successful collector also saves its feed order in `.home-lobsters.json`
+   or `.home-hacker-news.json` at the archive root. A failed collector leaves
+   its previous order intact. No extra network requests are needed.
 2. **Index** is offline. It recursively reads non-hidden `.json` files, including
    historical snapshots in the same format, and atomically replaces `dist/index.bin`
    (or `--output PATH`). Empty archives, malformed stories, and duplicate IDs
    within one source fail without replacing a good index. The same article can
    have separate discussions on both sites.
+
+   The homepage takes the first five distinct archived stories from Lobsters
+   **hottest** and the first five from Hacker News **best**, then sorts the
+   combined selection by creation time, newest first. An archive without a
+   site's feed file falls back to that site's five newest stories. The full
+   archive stays searchable. Click the lobster or the site name to return home.
 3. **Build the site** with `cargo run --locked -p build-web`. This writes the page,
    worker, JavaScript bindings, and Wasm to `dist` without touching `index.bin`.
    Rebuild the site when the code changes, not for each data refresh.
@@ -186,8 +197,8 @@ under the configured login. The script sets up Git and `origin` only if the
 local directory isn't a checkout yet. If the remote has history, clone it first.
 
 After each successful poll, `scripts/refresh.sh` commits changed `YYYY/MM/DD/*.json`
-snapshots with a UTC timestamp. After requesting deployment, it pushes to
-`origin` only if the target is the expected private archive.
+snapshots and feed order files with a UTC timestamp. After requesting deployment,
+it pushes to `origin` only if the target is the expected private archive.
 
 Archive failures are logged but don't block publication. Every successful
 deployment request retries pending commits, even if the data hasn't changed.
@@ -247,7 +258,46 @@ tail -f "$HOME/Library/Logs/lobsters-search.log"
 If a scheduled run is missing, check the automation in Shortcuts. A Shortcut
 that never starts or a script that exits before logging begins leaves no entry.
 
-### 7. Troubleshoot and maintain
+### 7. Check the published site from a second Shortcut
+
+After deploying the new index and web app, make sure the Mac has **Google Chrome**
+and **Python 3.9 or newer**. Set up Playwright once in Terminal:
+
+```sh
+cd "$HOME/lobsters-search"
+python3 -m venv .venv
+.venv/bin/python -m pip install -r tests/requirements.txt
+/bin/bash scripts/check-site.sh
+```
+
+In a separate Shortcut, add **Run Shell Script** with:
+
+```sh
+/bin/bash "$HOME/lobsters-search/scripts/check-site.sh"
+```
+
+For the schedule above, run the check at **01:00, 07:00, 13:00 and 19:00**.
+It runs once per invocation and does not wait an hour itself.
+
+`tests/e2e.py` opens the [Hacker News best page](https://news.ycombinator.com/best)
+and [Lobsters front page](https://lobste.rs/) in headless Chrome. For each
+site it searches the [published app](https://super-duper277.github.io/lobsters-search/)
+via `#q=<first story ID>` and checks the exact discussion link. It returns home
+via the icon and title and verifies five distinct stories per site, newest
+first, with at least one story from **each** site's current first page.
+It does not read the private archive, use the feed APIs, or need GitHub credentials.
+
+Failures return a nonzero exit status to Shortcuts. Review the log with:
+
+```sh
+tail -n 80 "$HOME/Library/Logs/lobsters-search-check.log"
+```
+
+This is a strict freshness check: even a healthy deployment can fail if a new
+story reaches first place after the poll. Compare the logged ID with the last
+refresh time and the **Publish search** workflow before diagnosing an outage.
+
+### 8. Troubleshoot and maintain
 
 Check **Settings > Pages** for the live URL.
 If both collectors fail or indexing fails, nothing is uploaded. GitHub CLI's `--clobber` removes
@@ -258,8 +308,9 @@ in Actions without polling again.
 
 After changing code, pull on the Mac and rerun the installer. For a separate
 public repo, rerun the export and commit and push the updated public files
-**before** reinstalling, especially when the index format changes. The combined
-index requires the matching new Wasm module. Existing Lobsters JSON needs no migration.
+**before** reinstalling, especially when the index format changes. The homepage
+uses index format 4 and requires the matching Wasm module. Run the refresh
+Shortcut once after reinstalling. Existing story JSON needs no migration.
 
 To stop scheduled refreshes, disable the Shortcuts automations. This leaves
 the local archive and previously deployed site untouched.
@@ -270,7 +321,11 @@ The index maps a sorted finite-state dictionary to per-discussion posting lists.
 The builder keeps the strongest field per word and discussion, using the latest
 matching comment for comment-only hits. Deleted and moderated comments are skipped.
 
-- Paste a link for normalized exact matches first, then parent or child paths,
+- Enter a full story ID such as `uxh33q` or `51039205` to find it on either
+  site. If both sites have the same ID, both discussions appear. A discussion
+  URL restricts lookup to its own site, e.g. `https://lobste.rs/s/uxh33q`
+  (with or without the title slug) or `https://news.ycombinator.com/item?id=51039205`.
+- Paste an article link for normalized exact matches first, then parent or child paths,
   then the same host and related subdomains. Scheme, `www.`, trailing slashes,
   fragments, tracking parameters, and query parameter order are ignored.
   Other query parameters are retained.

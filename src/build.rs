@@ -1,8 +1,11 @@
 //! Native-only parsing and index construction. No raw comment bodies go into the index.
 
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, HashMap, hash_map::Entry},
+};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
 use fst::MapBuilder;
 use serde::Deserialize;
@@ -117,20 +120,23 @@ fn body(plain: Option<String>, html: Option<String>) -> String {
 
 #[derive(Default)]
 pub struct Builder {
-    ids: HashSet<(Source, String)>,
+    ids: HashMap<(Source, String), u32>,
+    feeds: BTreeMap<Source, Vec<String>>,
     discussions: Vec<Discussion>,
     terms: BTreeMap<String, Vec<Posting>>,
 }
 
 impl Builder {
+    pub fn set_feed(&mut self, source: Source, ids: Vec<String>) {
+        self.feeds.insert(source, ids);
+    }
+
     pub fn add(&mut self, story: Story) -> Result<()> {
-        ensure!(
-            self.ids.insert((story.source, story.short_id.clone())),
-            "duplicate {:?} story {}",
-            story.source,
-            story.short_id
-        );
         let discussion = u32::try_from(self.discussions.len())?;
+        let Entry::Vacant(entry) = self.ids.entry((story.source, story.short_id.clone())) else {
+            bail!("duplicate {:?} story {}", story.source, story.short_id);
+        };
+        entry.insert(discussion);
         let mut add = |word: String, field: Field| {
             let list = self.terms.entry(word).or_default();
             match list.last_mut() {
@@ -179,11 +185,41 @@ impl Builder {
         Ok(())
     }
 
-    pub fn finish(self) -> Result<Vec<u8>> {
+    fn homepage(&mut self) -> Vec<u32> {
+        const PER_SITE: usize = 5;
+        let newest = |&i: &u32| Reverse(self.discussions[i as usize].created_at);
+        let mut home = Vec::new();
+        for source in [Source::Lobsters, Source::HackerNews] {
+            if let Some(feed) = self.feeds.remove(&source) {
+                // Consume each ID once, skipping repeats and unavailable stories.
+                home.extend(
+                    feed.into_iter()
+                        .filter_map(|id| self.ids.remove(&(source, id)))
+                        .take(PER_SITE),
+                );
+            } else {
+                // Archives made before feed snapshots have no ranking information.
+                let mut recent: Vec<_> = self
+                    .discussions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, doc)| doc.source == source)
+                    .map(|(i, _)| i as u32)
+                    .collect();
+                recent.sort_by_key(newest);
+                home.extend(recent.into_iter().take(PER_SITE));
+            }
+        }
+        home.sort_by_key(newest);
+        home
+    }
+
+    pub fn finish(mut self) -> Result<Vec<u8>> {
         ensure!(
             !self.discussions.is_empty(),
             "no stories found; refusing to replace the index"
         );
+        let home = self.homepage();
         let mut map = MapBuilder::memory();
         let mut lists = Vec::with_capacity(self.terms.len());
         for (word, list) in self.terms {
@@ -192,6 +228,7 @@ impl Builder {
         }
         let stored = StoredIndex {
             discussions: self.discussions,
+            home,
             dictionary: map.into_inner()?,
             lists,
         };

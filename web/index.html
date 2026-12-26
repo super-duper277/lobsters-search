@@ -76,7 +76,7 @@ html[data-theme="dark"] {
     }
     main { max-width: 880px; margin: 0 auto; padding: 56px 32px 32px; }
     h1, h2, h3, p, ol { margin: 0; }
-    header, form, .field, .toolbar, .heading, footer, h1, button, .meta, .points, .comments {
+    header, form, .field, .toolbar, .heading, footer, #home, button, .meta, .points, .comments {
       display: flex; align-items: center; gap: 8px;
     }
     header, .toolbar, .heading, footer { justify-content: space-between; }
@@ -88,7 +88,8 @@ html[data-theme="dark"] {
     svg { flex: none; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
     a { color: inherit; text-decoration: none; }
     a:hover { text-decoration: underline; text-underline-offset: 3px; }
-    h1 { font-size: 1.75rem; letter-spacing: -0.04em; gap: 12px; line-height: 1.25; }
+    h1 { font-size: 1.75rem; letter-spacing: -0.04em; line-height: 1.25; }
+    #home { gap: 12px; }
     h1 svg { color: var(--cp-accent); width: 44px; }
     #help-toggle, #clear, .meta, time, footer { color: var(--cp-text-muted); }
     #help-toggle { font-size: 0.875rem; padding-right: 0; }
@@ -145,7 +146,8 @@ html[data-theme="dark"] {
     footer a { display: inline-flex; align-items: center; gap: 4px; }
     @media (max-width: 600px) {
       main { padding: 28px 16px; }
-      h1 { font-size: 1.375rem; gap: 8px; }
+      h1 { font-size: 1.375rem; }
+      #home { gap: 8px; }
       h1 svg { width: 32px; }
       #help-toggle { gap: 4px; font-size: 0.8125rem; }
       #help-toggle svg, kbd, .field > svg { display: none; }
@@ -164,7 +166,7 @@ html[data-theme="dark"] {
 <body>
   <main>
     <header>
-      <h1>
+      <h1><a id="home" href="./">
         <svg viewBox="0 0 48 48" aria-hidden="true" stroke-width="2.4">
           <path d="M20 15Q19 6 15 3M28 15Q29 6 33 3M17 24l-7-5M31 24l7-5"/>
           <path fill="currentColor" d="M10 20Q1 18 5 6l4 7 4-4q4 8-3 11Zm28 0q9-2 5-14l-4 7-4-4q-4 8 3 11Z"/>
@@ -174,7 +176,7 @@ html[data-theme="dark"] {
           <path fill="currentColor" d="M24 37q-6 0-8 5l5 1 3-2 3 2 5-1q-2-5-8-5Z"/>
         </svg>
         Lobsters &amp; Hacker News
-      </h1>
+      </a></h1>
       <button id="help-toggle" aria-expanded="false" aria-controls="help">
         <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
           <circle cx="12" cy="12" r="10"/><path d="M9 9a3 3 0 1 1 5 2.25Q12 12.5 12 14m0 3h.01"/>
@@ -197,10 +199,11 @@ html[data-theme="dark"] {
       <button id="submit">Search</button>
     </form>
     <aside id="help" hidden>
+      <p>Find a discussion by its ID or paste its Lobsters or Hacker News discussion link.</p>
       <p>Paste an article URL to find the same link first, or try a domain like <code>go.dev</code> for related pages.</p>
       <p>Search titles, links, and story text on both sites. Lobsters results also include tags and comments. Hacker News covers best stories only.</p>
       <p>Use <code>YYYY-MM-DD</code> for a story or comment date in UTC. Best match favors recent discussions.</p>
-      <p>Press <code>/</code> to focus the search box and <code>Esc</code> to clear it.</p>
+      <p>Press <code>/</code> to search or <code>Esc</code> to return home. Home shows the first five Lobsters hottest and Hacker News best stories from the last refresh of each site, newest first.</p>
     </aside>
     <noscript>Enable JavaScript and WebAssembly to search this index.</noscript>
     <div class="toolbar">
@@ -354,10 +357,16 @@ html[data-theme="dark"] {
 
     function clearSearch() {
       input.value = "";
+      order.value = "best";
       input.focus();
       search();
     }
 
+    byId("home").onclick = event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      clearSearch();
+    };
     input.oninput = () => search(120);
     document.querySelector("form").onsubmit = event => { event.preventDefault(); search(); };
     order.onchange = () => search();
@@ -392,7 +401,7 @@ html[data-theme="dark"] {
       if (data.id !== revision) return;
       const { total, hits } = data;
       order.hidden = !input.value.trim();
-      summary.textContent = order.hidden ? "Recent discussions" :
+      summary.textContent = order.hidden ? "Top discussions" :
         total.toLocaleString() + (total === 1 ? " discussion" : " discussions");
       results.replaceChildren(...hits.map(result));
       more.hidden = hits.length === total;

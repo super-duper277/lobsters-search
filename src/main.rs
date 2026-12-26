@@ -20,6 +20,8 @@ use walkdir::WalkDir;
 
 const LOBSTERS_GAP: Duration = Duration::from_secs(3);
 const HACKER_NEWS_GAP: Duration = Duration::from_secs(1);
+const LOBSTERS_HOME: &str = ".home-lobsters.json";
+const HACKER_NEWS_HOME: &str = ".home-hacker-news.json";
 
 #[derive(Parser)]
 #[command(
@@ -201,11 +203,15 @@ struct FeedEntry {
 
 fn ingest_lobsters(data: &Path, mut fetch: impl FnMut(&str) -> Result<Vec<u8>>) -> Result<usize> {
     let mut ids = BTreeSet::new();
+    let mut hottest = Vec::new();
     for feed in ["newest.json", "hottest.json"] {
         let bytes = fetch(feed).context(feed)?;
         let entries: Vec<FeedEntry> = serde_json::from_slice(&bytes).context(feed)?;
         for entry in entries {
             ensure!(valid_id(&entry.short_id), "invalid short_id in {feed}");
+            if feed == "hottest.json" {
+                hottest.push(entry.short_id.clone());
+            }
             ids.insert(entry.short_id);
         }
     }
@@ -225,6 +231,8 @@ fn ingest_lobsters(data: &Path, mut fetch: impl FnMut(&str) -> Result<Vec<u8>>) 
         save_story(data, &story, &bytes)?;
         refreshed += 1;
     }
+    // Replace only this site's feed after its poll succeeds. A failed site keeps its last ranking.
+    replace(&data.join(LOBSTERS_HOME), &serde_json::to_vec(&hottest)?)?;
     Ok(refreshed)
 }
 
@@ -234,7 +242,8 @@ fn ingest_hacker_news(
 ) -> Result<usize> {
     let feed = "beststories.json";
     let bytes = fetch(feed).context(feed)?;
-    let mut ids: BTreeSet<u64> = serde_json::from_slice(&bytes).context(feed)?;
+    let best: Vec<u64> = serde_json::from_slice(&bytes).context(feed)?;
+    let mut ids: BTreeSet<_> = best.iter().copied().collect();
     ensure!(!ids.contains(&0), "invalid item ID in {feed}");
 
     // The archive itself is the cache, including when restored from Git.
@@ -259,6 +268,8 @@ fn ingest_hacker_news(
             saved += 1;
         }
     }
+    let ranked: Vec<_> = best.iter().map(u64::to_string).collect();
+    replace(&data.join(HACKER_NEWS_HOME), &serde_json::to_vec(&ranked)?)?;
     Ok(saved)
 }
 
@@ -305,6 +316,17 @@ fn visit_snapshots(data: &Path, mut visit: impl FnMut(&Path) -> Result<()>) -> R
 
 fn index(data: &Path, output: &Path) -> Result<(usize, usize)> {
     let mut builder = Builder::default();
+    for (source, name) in [
+        (Source::Lobsters, LOBSTERS_HOME),
+        (Source::HackerNews, HACKER_NEWS_HOME),
+    ] {
+        let path = data.join(name);
+        if path.try_exists()? {
+            let ids = serde_json::from_slice(&fs::read(&path)?)
+                .with_context(|| path.display().to_string())?;
+            builder.set_feed(source, ids);
+        }
+    }
     let mut count = 0;
     visit_snapshots(data, |path| {
         let bytes = fs::read(path)?;
@@ -497,9 +519,98 @@ mod tests {
         assert_eq!(first.comment_count, None);
         assert_eq!(second.source, Source::Lobsters);
         assert_eq!(second.comment_count, Some(1));
+        let shared_id = index.search("900000001", 0, false, 1);
+        assert_eq!(shared_id.total, 2);
+        assert_eq!(shared_id.hits.len(), 1);
+        for (url, source) in [
+            ("https://lobste.rs/s/900000001", Source::Lobsters),
+            (
+                "https://news.ycombinator.com/item?id=900000001",
+                Source::HackerNews,
+            ),
+        ] {
+            let direct = index.search(url, 0, false, 10);
+            assert_eq!(direct.total, 1);
+            assert_eq!(direct.hits[0].source, source);
+        }
         assert_eq!(
             index.search("wasi", 0, false, 1).hits[0].source,
             Source::HackerNews
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn home_selects_five_available_stories_per_feed_before_sorting_by_date() -> Result<()> {
+        let dir = tempdir()?;
+        let data = dir.path();
+        ingest(
+            data,
+            |path| match path {
+                "newest.json" => Ok(br#"[{"short_id":"l13"}]"#.to_vec()),
+                "hottest.json" => Ok(
+                    br#"[{"short_id":"l9"},{"short_id":"gone"},{"short_id":"l3"},
+                    {"short_id":"l9"},{"short_id":"l7"},{"short_id":"l5"},{"short_id":"l1"},
+                    {"short_id":"l11"}]"#
+                        .to_vec(),
+                ),
+                "s/gone.json" => Err(ureq::Error::StatusCode(404).into()),
+                _ => {
+                    let id = path.trim_start_matches("s/").trim_end_matches(".json");
+                    let hour: u32 = id.trim_start_matches('l').parse()?;
+                    Ok(serde_json::to_vec(&serde_json::json!({
+                        "short_id": id, "title": "Lobsters story", "comments": [],
+                        "created_at": format!("1970-01-01T{hour:02}:00:00Z")
+                    }))?)
+                }
+            },
+            |path| {
+                if path == "beststories.json" {
+                    return Ok(b"[10,4,4,8,6,2,12]".to_vec());
+                }
+                let id: u64 = path
+                    .trim_start_matches("item/")
+                    .trim_end_matches(".json")
+                    .parse()?;
+                Ok(serde_json::to_vec(&serde_json::json!({
+                    "id": id, "type": "story", "time": id * 3600, "title": "Hacker News story"
+                }))?)
+            },
+        )?;
+        let rebuild = || -> Result<Index> {
+            let output = data.join("index.bin");
+            assert_eq!(index(data, &output)?.0, 13);
+            Ok(Index::load(&fs::read(output)?).unwrap())
+        };
+        let first = rebuild()?;
+        let home = first.search("", 0, false, 25);
+        assert_eq!(home.total, 10);
+        assert_eq!(
+            home.hits.iter().map(|hit| hit.short_id).collect::<Vec<_>>(),
+            ["10", "l9", "8", "l7", "6", "l5", "4", "l3", "2", "l1"]
+        );
+        assert_eq!(first.search("l13", 0, false, 1).total, 1);
+        assert_eq!(first.search("12", 0, false, 1).total, 1);
+
+        // Reranking known HN items requires no item requests. Keep the failed site's old feed.
+        ingest(
+            data,
+            |path| match path {
+                "newest.json" => Ok(b"[]".to_vec()),
+                "hottest.json" => Ok(br#"[{"short_id":"l13"}]"#.to_vec()),
+                _ => bail!("Lobsters unavailable"),
+            },
+            |path| {
+                assert_eq!(path, "beststories.json");
+                Ok(b"[12,10,8,6,4,2]".to_vec())
+            },
+        )?;
+        let second = rebuild()?;
+        let top = second.search("  ", 0, true, 3);
+        assert_eq!(top.total, 10);
+        assert_eq!(
+            top.hits.iter().map(|hit| hit.short_id).collect::<Vec<_>>(),
+            ["12", "10", "l9"]
         );
         Ok(())
     }

@@ -1,3 +1,5 @@
+use std::cmp::Reverse;
+
 use fst::{IntoStreamer, Streamer, automaton::Levenshtein};
 use serde::Serialize;
 
@@ -23,6 +25,31 @@ pub struct Hit<'a> {
     pub score: Option<i32>,
     pub comment_count: Option<u32>,
     pub comment_match: Option<i64>,
+}
+
+impl Discussion {
+    fn hit(&self, comment_match: Option<i64>) -> Hit<'_> {
+        Hit {
+            source: self.source,
+            short_id: &self.short_id,
+            title: &self.title,
+            created_at: self.created_at,
+            domain: self.address.as_ref().map(|a| a.host.as_str()),
+            tags: &self.tags,
+            score: self.score,
+            comment_count: (self.source == Source::Lobsters).then_some(self.comment_count),
+            comment_match,
+        }
+    }
+}
+
+impl<'a> Results<'a> {
+    fn selected(docs: impl ExactSizeIterator<Item = &'a Discussion>, limit: usize) -> Self {
+        Self {
+            total: docs.len(),
+            hits: docs.take(limit).map(|doc| doc.hit(None)).collect(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -128,7 +155,31 @@ impl Index {
 
     pub fn search(&self, query: &str, now: i64, newest_first: bool, limit: usize) -> Results<'_> {
         let query = query.trim();
+        if query.is_empty() {
+            let home = self.home.iter().map(|&i| &self.discussions[i as usize]);
+            return Results::selected(home, limit);
+        }
         let address = Address::parse(query);
+        if let Some((source, id)) = address.as_ref().and_then(Address::discussion) {
+            let doc = self
+                .discussions
+                .iter()
+                .find(|doc| doc.source == source && doc.short_id.eq_ignore_ascii_case(id));
+            return Results::selected(doc.into_iter(), limit);
+        }
+        // A bare ID may exist on both sites. Unknown IDs are still ordinary search terms.
+        if query.len() <= 32 && query.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            let mut exact: Vec<_> = self
+                .discussions
+                .iter()
+                .filter(|doc| doc.short_id.eq_ignore_ascii_case(query))
+                .collect();
+            if !exact.is_empty() {
+                exact.sort_by_key(|doc| Reverse(doc.created_at));
+                return Results::selected(exact.into_iter(), limit);
+            }
+        }
+
         let mut terms = Vec::new();
         let tokens: Box<dyn Iterator<Item = String> + '_> = match &address {
             Some(link) => Box::new(link.keywords()),
@@ -150,8 +201,7 @@ impl Index {
                 (Some(a), Some(b)) => a.priority(b),
                 _ => 0,
             };
-            if !query.is_empty()
-                && url_priority == 0
+            if url_priority == 0
                 && (hit.matched == 0
                     || hit.matched * 3 < terms.len() * 2
                     || (address.is_some() && hit.matched < terms.len()))
@@ -187,20 +237,7 @@ impl Index {
         let hits = ranked
             .into_iter()
             .take(limit)
-            .map(|rank| {
-                let doc = rank.discussion;
-                Hit {
-                    source: doc.source,
-                    short_id: &doc.short_id,
-                    title: &doc.title,
-                    created_at: doc.created_at,
-                    domain: doc.address.as_ref().map(|a| a.host.as_str()),
-                    tags: &doc.tags,
-                    score: doc.score,
-                    comment_count: (doc.source == Source::Lobsters).then_some(doc.comment_count),
-                    comment_match: rank.comment_at,
-                }
-            })
+            .map(|rank| rank.discussion.hit(rank.comment_at))
             .collect();
         Results { total, hits }
     }

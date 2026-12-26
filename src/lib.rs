@@ -13,7 +13,7 @@ use text::Address;
 
 pub use query::{Hit, Results};
 
-const MAGIC: &[u8] = b"LBST\x03";
+const MAGIC: &[u8] = b"LBST\x04";
 const MAX_DECOMPRESSED: usize = 256 * 1024 * 1024;
 
 #[derive(
@@ -58,12 +58,14 @@ struct Posting {
 #[derive(Serialize, Deserialize)]
 struct StoredIndex {
     discussions: Vec<Discussion>,
+    home: Vec<u32>,
     dictionary: Vec<u8>,
     lists: Vec<Vec<Posting>>,
 }
 
 pub struct Index {
     discussions: Vec<Discussion>,
+    home: Vec<u32>,
     dictionary: Map<Vec<u8>>,
     lists: Vec<Vec<Posting>>,
 }
@@ -78,11 +80,13 @@ impl Index {
                 .map_err(|_| "The index is damaged or too large.")?;
         let StoredIndex {
             discussions,
+            home,
             dictionary,
             lists,
         } = postcard::from_bytes(&raw).map_err(|_| "Invalid index data.")?;
         let dictionary = Map::new(dictionary).map_err(|_| "Invalid search dictionary.")?;
         if dictionary.len() != lists.len()
+            || home.iter().any(|&i| i as usize >= discussions.len())
             || lists
                 .iter()
                 .flatten()
@@ -92,6 +96,7 @@ impl Index {
         }
         Ok(Self {
             discussions,
+            home,
             dictionary,
             lists,
         })
