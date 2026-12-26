@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>Lobsters Search</title>
+  <title>Lobsters &amp; Hacker News Search</title>
   <script>
     (() => {
       const param = new URLSearchParams(window.location.search).get("clawpilotTheme");
@@ -133,12 +133,15 @@ html[data-theme="dark"] {
     time, .meta, footer { font-size: 0.8125rem; }
     time { white-space: nowrap; }
     .meta { margin-top: 8px; flex-wrap: wrap; gap: 6px 12px; overflow-wrap: anywhere; }
+    .source { color: var(--cp-accent); font-weight: 600; }
+    .domain:empty, .tags:empty { display: none; }
     .points, .comments { gap: 4px; white-space: nowrap; }
     .tags { display: flex; flex-wrap: wrap; gap: 4px; }
     .tags span { background: var(--cp-surface-soft); padding: 1px 8px; font-size: 0.75rem; border-radius: 6px; }
     #more { margin: 20px auto 0; color: var(--cp-accent); padding: 8px 20px; font-weight: 600; }
     #more:hover { background: var(--cp-accent-soft); }
     footer { margin-top: 20px; gap: 12px; flex-wrap: wrap; }
+    footer > span { margin-right: auto; }
     footer a { display: inline-flex; align-items: center; gap: 4px; }
     @media (max-width: 600px) {
       main { padding: 28px 16px; }
@@ -154,7 +157,6 @@ html[data-theme="dark"] {
       .heading { gap: 12px; }
       h3 { font-size: 1rem; }
       .tags { flex-basis: 100%; }
-      .tags:empty { display: none; }
       .toolbar { margin-top: 20px; }
     }
   </style>
@@ -171,7 +173,7 @@ html[data-theme="dark"] {
           <path d="m17 25-7 1-3 5m24-6 7 1 3 5m-23-1-5 2-2 5m19-7 5 2 2 5m-19-3q6 3 12 0"/>
           <path fill="currentColor" d="M24 37q-6 0-8 5l5 1 3-2 3 2 5-1q-2-5-8-5Z"/>
         </svg>
-        Lobsters Search
+        Lobsters &amp; Hacker News
       </h1>
       <button id="help-toggle" aria-expanded="false" aria-controls="help">
         <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
@@ -196,7 +198,8 @@ html[data-theme="dark"] {
     </form>
     <aside id="help" hidden>
       <p>Paste an article URL to find the same link first, or try a domain like <code>go.dev</code> for related pages.</p>
-      <p>Keywords search titles, links, tags, descriptions, and comments. Use <code>YYYY-MM-DD</code> for a story or comment date in UTC. Best match favors recent discussions.</p>
+      <p>Search titles, links, and story text on both sites. Lobsters results also include tags and comments. Hacker News covers best stories only.</p>
+      <p>Use <code>YYYY-MM-DD</code> for a story or comment date in UTC. Best match favors recent discussions.</p>
       <p>Press <code>/</code> to focus the search box and <code>Esc</code> to clear it.</p>
     </aside>
     <noscript>Enable JavaScript and WebAssembly to search this index.</noscript>
@@ -213,7 +216,11 @@ html[data-theme="dark"] {
     <footer>
       <span><span id="count"></span>Search runs in your browser</span>
       <a href="https://lobste.rs/" target="_blank" rel="noopener noreferrer">
-        lobste.rs
+        Lobsters
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M8 6h10v10"/></svg>
+      </a>
+      <a href="https://news.ycombinator.com/" target="_blank" rel="noopener noreferrer">
+        Hacker News
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M8 6h10v10"/></svg>
       </a>
     </footer>
@@ -225,14 +232,15 @@ html[data-theme="dark"] {
         <time></time>
       </div>
       <div class="meta">
+        <span class="source"></span>
         <span class="domain"></span>
-        <span class="points" title="Lobsters score at last refresh" hidden>
+        <span class="points" hidden>
           <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
             <path d="m5 15 7-7 7 7"/>
           </svg>
           <span></span>
         </span>
-        <span class="comments">
+        <span class="comments" hidden>
           <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M21 11.5c0 4.5-4 8-9 8a10 10 0 0 1-4-.8L3 21l1.4-5.2A7 7 0 0 1 3 11.5c0-4.5 4-8 9-8s9 3.5 9 8Z"/>
           </svg>
@@ -269,22 +277,30 @@ html[data-theme="dark"] {
     function result(hit) {
       const row = byId("hit").content.firstElementChild.cloneNode(true);
       const link = row.querySelector("a");
-      link.href = "https://lobste.rs/s/" + encodeURIComponent(hit.short_id);
+      const hackerNews = hit.source === "hacker_news";
+      const thread = hackerNews ? "https://news.ycombinator.com/item?id=" : "https://lobste.rs/s/";
+      link.href = thread + encodeURIComponent(hit.short_id);
       link.textContent = hit.title;
       const date = new Date(hit.created_at * 1000);
       const time = row.querySelector("time");
       time.dateTime = date.toISOString();
       time.title = date.toLocaleString();
       time.textContent = age(date);
-      row.querySelector(".domain").textContent = hit.domain || "lobste.rs";
+      row.querySelector(".source").textContent = hackerNews ? "Hacker News" : "Lobsters";
+      row.querySelector(".domain").textContent = hit.domain || "";
       if (Number.isInteger(hit.score)) {
         const points = row.querySelector(".points");
+        points.title = hackerNews ? "Hacker News score when first collected" : "Lobsters score at last refresh";
         points.hidden = false;
         points.querySelector("span").textContent =
           hit.score + (Math.abs(hit.score) === 1 ? " point" : " points");
       }
-      row.querySelector(".comments span").textContent =
-        hit.comment_count + (hit.comment_count === 1 ? " comment" : " comments");
+      if (Number.isInteger(hit.comment_count)) {
+        const comments = row.querySelector(".comments");
+        comments.hidden = false;
+        comments.querySelector("span").textContent =
+          hit.comment_count + (hit.comment_count === 1 ? " comment" : " comments");
+      }
       if (hit.comment_match !== null) {
         const match = row.querySelector(".match");
         const commentDate = new Date(hit.comment_match * 1000);

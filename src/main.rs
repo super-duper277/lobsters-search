@@ -9,18 +9,22 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
-use lobsters_search::build::{Builder, Story, valid_id};
+use lobsters_search::{
+    Source,
+    build::{Builder, Story, valid_id},
+};
 use serde::Deserialize;
 use tempfile::NamedTempFile;
 use ureq::{Agent, Body, http::Response};
 use walkdir::WalkDir;
 
-const REQUEST_GAP: Duration = Duration::from_secs(3);
+const LOBSTERS_GAP: Duration = Duration::from_secs(3);
+const HACKER_NEWS_GAP: Duration = Duration::from_secs(1);
 
 #[derive(Parser)]
 #[command(
     version,
-    about = "Archive Lobsters discussions and build a static search index"
+    about = "Archive Lobsters and Hacker News discussions and build a static search index"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -29,7 +33,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Refresh stories from the newest and hottest feeds once, including comments.
+    /// Refresh Lobsters discussions and collect new Hacker News best stories.
     Ingest {
         #[arg(long, default_value = "data")]
         data: PathBuf,
@@ -50,8 +54,11 @@ enum Command {
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Ingest { data, user_agent } => {
-            let total = ingest(&data, client(user_agent)).context("refreshing Lobsters")?;
-            println!("Refreshed {total} discussions in {}", data.display());
+            ingest(
+                &data,
+                client(Source::Lobsters, user_agent.clone()),
+                client(Source::HackerNews, user_agent),
+            )?;
         }
         Command::Index { data, output } => {
             let path = output.unwrap_or_else(|| Path::new("dist").join("index.bin"));
@@ -65,7 +72,11 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn client(user_agent: String) -> impl FnMut(&str) -> Result<Vec<u8>> {
+fn client(source: Source, user_agent: String) -> impl FnMut(&str) -> Result<Vec<u8>> {
+    let base = match source {
+        Source::Lobsters => "https://lobste.rs/",
+        Source::HackerNews => "https://hacker-news.firebaseio.com/v0/",
+    };
     let agent: Agent = Agent::config_builder()
         .user_agent(user_agent)
         .https_only(true)
@@ -75,9 +86,10 @@ fn client(user_agent: String) -> impl FnMut(&str) -> Result<Vec<u8>> {
         .build()
         .into();
     paced_client(
+        source,
         move |path| {
             agent
-                .get(format!("https://lobste.rs/{path}"))
+                .get(format!("{base}{path}"))
                 .header("Accept", "application/json")
                 .call()
         },
@@ -85,13 +97,16 @@ fn client(user_agent: String) -> impl FnMut(&str) -> Result<Vec<u8>> {
     )
 }
 
-fn request_delay(sent: &[Instant], now: Instant) -> Duration {
+fn request_delay(source: Source, sent: &[Instant], now: Instant) -> Duration {
     if sent.is_empty() {
         return Duration::ZERO;
     }
+    if source == Source::HackerNews {
+        return HACKER_NEWS_GAP;
+    }
     // Three seconds covers the per-second and per-minute limits. Larger feeds
     // must also leave room in Lobsters' ten-minute and hourly windows.
-    let mut wait = REQUEST_GAP;
+    let mut wait = LOBSTERS_GAP;
     for (limit, seconds) in [(100, 600), (400, 3600)] {
         if let Some(first) = sent.len().checked_sub(limit) {
             let elapsed = now.duration_since(sent[first]);
@@ -102,12 +117,13 @@ fn request_delay(sent: &[Instant], now: Instant) -> Duration {
 }
 
 fn paced_client(
+    source: Source,
     mut send: impl FnMut(&str) -> Result<Response<Body>, ureq::Error>,
     mut sleep: impl FnMut(Duration),
 ) -> impl FnMut(&str) -> Result<Vec<u8>> {
     let mut sent = Vec::new();
     move |path| {
-        let wait = request_delay(&sent, Instant::now());
+        let wait = request_delay(source, &sent, Instant::now());
         if !wait.is_zero() {
             sleep(wait);
         }
@@ -120,7 +136,7 @@ fn paced_client(
                     hints.push_str(&format!("; {name}: {value}"));
                 }
             }
-            bail!("Lobsters rate limit (HTTP 429); stopping without retrying{hints}");
+            bail!("rate limit (HTTP 429); stopping without retrying{hints}");
         }
         ensure!(
             response.status().is_success(),
@@ -134,12 +150,56 @@ fn paced_client(
     }
 }
 
+fn ingest(
+    data: &Path,
+    lobsters: impl FnMut(&str) -> Result<Vec<u8>> + Send,
+    hacker_news: impl FnMut(&str) -> Result<Vec<u8>> + Send,
+) -> Result<()> {
+    fs::create_dir_all(data).with_context(|| data.display().to_string())?;
+    thread::scope(|scope| {
+        let lobsters = scope.spawn(|| ingest_lobsters(data, lobsters));
+        let hacker_news = scope.spawn(|| ingest_hacker_news(data, hacker_news));
+        let mut succeeded = false;
+        for (name, job) in [("Lobsters", lobsters), ("Hacker News", hacker_news)] {
+            match job.join() {
+                Ok(Ok(count)) => {
+                    println!("{name}: processed {count} stories in {}", data.display());
+                    succeeded = true;
+                }
+                Ok(Err(error)) => eprintln!("Warning: {name} ingest failed: {error:#}"),
+                Err(_) => eprintln!("Warning: {name} ingest worker panicked"),
+            }
+        }
+        ensure!(succeeded, "both Lobsters and Hacker News ingestion failed");
+        Ok(())
+    })
+}
+
+fn fetch_item(
+    fetch: &mut impl FnMut(&str) -> Result<Vec<u8>>,
+    endpoint: &str,
+) -> Result<Option<Vec<u8>>> {
+    match fetch(endpoint) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error)
+            if matches!(
+                error.downcast_ref::<ureq::Error>(),
+                Some(ureq::Error::StatusCode(404 | 410))
+            ) =>
+        {
+            eprintln!("{endpoint} no longer available; leaving archive unchanged");
+            Ok(None)
+        }
+        Err(error) => Err(error).with_context(|| endpoint.to_owned()),
+    }
+}
+
 #[derive(Deserialize)]
 struct FeedEntry {
     short_id: String,
 }
 
-fn ingest(data: &Path, mut fetch: impl FnMut(&str) -> Result<Vec<u8>>) -> Result<usize> {
+fn ingest_lobsters(data: &Path, mut fetch: impl FnMut(&str) -> Result<Vec<u8>>) -> Result<usize> {
     let mut ids = BTreeSet::new();
     for feed in ["newest.json", "hottest.json"] {
         let bytes = fetch(feed).context(feed)?;
@@ -151,43 +211,82 @@ fn ingest(data: &Path, mut fetch: impl FnMut(&str) -> Result<Vec<u8>>) -> Result
     }
 
     eprintln!(
-        "Refreshing {} unique discussions, one at a time ({REQUEST_GAP:?} between requests)",
+        "Lobsters: refreshing {} discussions ({LOBSTERS_GAP:?} between requests)",
         ids.len()
     );
     let mut refreshed = 0;
     for id in ids {
         let endpoint = format!("s/{id}.json");
-        let bytes = match fetch(&endpoint) {
-            Ok(bytes) => bytes,
-            Err(error)
-                if matches!(
-                    error.downcast_ref::<ureq::Error>(),
-                    Some(ureq::Error::StatusCode(404 | 410))
-                ) =>
-            {
-                eprintln!("{endpoint} no longer available; leaving archive unchanged");
-                continue;
-            }
-            Err(error) => return Err(error.context(endpoint)),
+        let Some(bytes) = fetch_item(&mut fetch, &endpoint)? else {
+            continue;
         };
         let story = Story::parse(&bytes).with_context(|| endpoint.clone())?;
         ensure!(story.short_id == id, "unexpected short_id at {endpoint}");
-        let path = data
-            .join(story.created_at.format("%Y").to_string())
-            .join(story.created_at.format("%m").to_string())
-            .join(story.created_at.format("%d").to_string())
-            .join(format!("{id}.json"));
-        if !fs::read(&path).is_ok_and(|old| old == bytes) {
-            replace(&path, &bytes)?;
-        }
+        save_story(data, &story, &bytes)?;
         refreshed += 1;
     }
     Ok(refreshed)
 }
 
-fn index(data: &Path, output: &Path) -> Result<(usize, usize)> {
-    let mut builder = Builder::default();
-    let mut count = 0;
+fn ingest_hacker_news(
+    data: &Path,
+    mut fetch: impl FnMut(&str) -> Result<Vec<u8>>,
+) -> Result<usize> {
+    let feed = "beststories.json";
+    let bytes = fetch(feed).context(feed)?;
+    let mut ids: BTreeSet<u64> = serde_json::from_slice(&bytes).context(feed)?;
+    ensure!(!ids.contains(&0), "invalid item ID in {feed}");
+
+    // The archive itself is the cache, including when restored from Git.
+    visit_snapshots(data, |path| {
+        if let Some(id) = hacker_news_id(path) {
+            ids.remove(&id);
+        }
+        Ok(())
+    })?;
+    eprintln!(
+        "Hacker News: fetching {} new items ({HACKER_NEWS_GAP:?} between requests)",
+        ids.len()
+    );
+    let mut saved = 0;
+    for id in ids {
+        let endpoint = format!("item/{id}.json");
+        let Some(bytes) = fetch_item(&mut fetch, &endpoint)? else {
+            continue;
+        };
+        if let Some(story) = Story::parse_hacker_news(&bytes, id).context(endpoint)? {
+            save_story(data, &story, &bytes)?;
+            saved += 1;
+        }
+    }
+    Ok(saved)
+}
+
+fn save_story(data: &Path, story: &Story, bytes: &[u8]) -> Result<()> {
+    let filename = match story.source {
+        Source::Lobsters => format!("{}.json", story.short_id),
+        Source::HackerNews => format!("hn-{}.json", story.short_id),
+    };
+    let path = data
+        .join(story.created_at.format("%Y").to_string())
+        .join(story.created_at.format("%m").to_string())
+        .join(story.created_at.format("%d").to_string())
+        .join(filename);
+    if !fs::read(&path).is_ok_and(|old| old == bytes) {
+        replace(&path, bytes)?;
+    }
+    Ok(())
+}
+
+fn hacker_news_id(path: &Path) -> Option<u64> {
+    path.file_stem()?
+        .to_str()?
+        .strip_prefix("hn-")?
+        .parse()
+        .ok()
+}
+
+fn visit_snapshots(data: &Path, mut visit: impl FnMut(&Path) -> Result<()>) -> Result<()> {
     let entries = WalkDir::new(data)
         .sort_by_file_name()
         .into_iter()
@@ -198,13 +297,27 @@ fn index(data: &Path, output: &Path) -> Result<(usize, usize)> {
         let entry = entry?;
         let path = entry.path();
         if entry.file_type().is_file() && path.extension().is_some_and(|ext| ext == "json") {
-            let bytes = fs::read(path).with_context(|| path.display().to_string())?;
-            Story::parse(&bytes)
-                .and_then(|story| builder.add(story))
-                .with_context(|| path.display().to_string())?;
-            count += 1;
+            visit(path).with_context(|| path.display().to_string())?;
         }
     }
+    Ok(())
+}
+
+fn index(data: &Path, output: &Path) -> Result<(usize, usize)> {
+    let mut builder = Builder::default();
+    let mut count = 0;
+    visit_snapshots(data, |path| {
+        let bytes = fs::read(path)?;
+        let story = match hacker_news_id(path) {
+            Some(id) => {
+                Story::parse_hacker_news(&bytes, id)?.context("not a live Hacker News story")?
+            }
+            None => Story::parse(&bytes)?,
+        };
+        builder.add(story)?;
+        count += 1;
+        Ok(())
+    })?;
     let bytes = builder.finish()?;
     replace(output, &bytes)?;
     Ok((count, bytes.len()))
@@ -232,6 +345,7 @@ mod tests {
 
     const ONE: &[u8] = include_bytes!("../tests/fixtures/demo01.json");
     const TWO: &[u8] = include_bytes!("../tests/fixtures/demo02.json");
+    const HN: &str = include_str!("../tests/fixtures/hn-900000001.json");
 
     #[test]
     fn feeds_and_stories_share_one_budget_and_throttling_ends_the_poll() {
@@ -241,6 +355,7 @@ mod tests {
         let elapsed = Cell::new(Duration::ZERO);
         let mut sent = Vec::new();
         let fetch = paced_client(
+            Source::Lobsters,
             |path| {
                 sent.push((path.to_owned(), elapsed.get().as_secs()));
                 let (status, body) = match path {
@@ -262,7 +377,7 @@ mod tests {
             },
             |delay| elapsed.set(elapsed.get() + delay),
         );
-        let error = ingest(dir.path(), fetch).unwrap_err();
+        let error = ingest_lobsters(dir.path(), fetch).unwrap_err();
         let message = format!("{error:#}");
         assert!(message.contains("HTTP 429"));
         assert!(message.contains("Retry-After: 60"));
@@ -279,12 +394,155 @@ mod tests {
         let mut now = start;
         let mut sent = Vec::new();
         for _ in 0..405 {
-            now += request_delay(&sent, now);
+            now += request_delay(Source::Lobsters, &sent, now);
             sent.push(now);
         }
         assert_eq!(sent[99].duration_since(start).as_secs(), 297);
         assert_eq!(sent[100].duration_since(start).as_secs(), 600);
         assert_eq!(sent[400].duration_since(start).as_secs(), 3600);
+        assert_eq!(
+            request_delay(Source::HackerNews, &sent[..100], sent[99]),
+            Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn hacker_news_fetches_only_unknown_stories_and_never_follows_kids() -> Result<()> {
+        let dir = tempdir()?;
+        let archive = dir.path();
+        let mut waits = Vec::new();
+        let fetch = paced_client(
+            Source::HackerNews,
+            |path| {
+                let body = match path {
+                    "beststories.json" => "[1,2,3,4,900000001,900000001]",
+                    "item/1.json" => "null",
+                    "item/2.json" => r#"{"id":2,"deleted":true}"#,
+                    "item/3.json" => r#"{"id":3,"type":"story","dead":true}"#,
+                    "item/4.json" => r#"{"id":4,"type":"comment","text":"Not a story"}"#,
+                    "item/900000001.json" => HN,
+                    _ => panic!("unexpected request: {path}"),
+                };
+                Ok(Response::builder()
+                    .body(Body::builder().data(body))
+                    .unwrap())
+            },
+            |delay| waits.push(delay),
+        );
+        assert_eq!(ingest_hacker_news(archive, fetch)?, 1);
+        assert_eq!(waits, [Duration::from_secs(1); 5]);
+        let file = archive
+            .join("2026")
+            .join("12")
+            .join("25")
+            .join("hn-900000001.json");
+        assert_eq!(fs::read_to_string(&file)?, HN);
+
+        let count = ingest_hacker_news(archive, |path| {
+            assert_eq!(path, "beststories.json");
+            Ok(b"[900000001]".to_vec())
+        })?;
+        assert_eq!(count, 0);
+        assert_eq!(fs::read_to_string(file)?, HN);
+        Ok(())
+    }
+
+    #[test]
+    fn parallel_collectors_keep_threads_with_the_same_id_and_url_distinct() -> Result<()> {
+        use std::sync::mpsc;
+
+        let dir = tempdir()?;
+        let archive = dir.path();
+        let (lobsters, wait_for_lobsters) = mpsc::channel();
+        let (hn, wait_for_hn) = mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        ingest(
+            archive,
+            move |path| match path {
+                "newest.json" => {
+                    lobsters.send(())?;
+                    wait_for_hn.recv_timeout(timeout)?;
+                    Ok(br#"[{"short_id":"900000001"}]"#.to_vec())
+                }
+                "hottest.json" => Ok(b"[]".to_vec()),
+                "s/900000001.json" => {
+                    let mut story: serde_json::Value = serde_json::from_slice(ONE)?;
+                    story["short_id"] = "900000001".into();
+                    Ok(serde_json::to_vec(&story)?)
+                }
+                _ => panic!("unexpected Lobsters request: {path}"),
+            },
+            move |path| match path {
+                "beststories.json" => {
+                    hn.send(())?;
+                    wait_for_lobsters.recv_timeout(timeout)?;
+                    Ok(b"[900000001]".to_vec())
+                }
+                "item/900000001.json" => Ok(HN.as_bytes().to_vec()),
+                _ => panic!("unexpected Hacker News request: {path}"),
+            },
+        )?;
+        let output = archive.join("index.bin");
+        assert_eq!(index(archive, &output)?.0, 2);
+        let index = Index::load(&fs::read(output)?).unwrap();
+        let results = index.search("blood.example/blog/1.0", 0, true, 10);
+        assert_eq!(results.hits.len(), 2);
+        let first = &results.hits[0];
+        let second = &results.hits[1];
+        assert_eq!(first.short_id, second.short_id);
+        assert_eq!(first.source, Source::HackerNews);
+        assert_eq!(first.title, "Blood & WebAssembly");
+        assert_eq!(first.created_at, 1798171200);
+        assert_eq!(first.score, Some(87));
+        assert_eq!(first.comment_count, None);
+        assert_eq!(second.source, Source::Lobsters);
+        assert_eq!(second.comment_count, Some(1));
+        assert_eq!(
+            index.search("wasi", 0, false, 1).hits[0].source,
+            Source::HackerNews
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn one_outage_still_allows_rebuilding_from_new_and_cached_stories() -> Result<()> {
+        let dir = tempdir()?;
+        let archive = dir.path().join("data");
+        let output = dir.path().join("index.bin");
+        let unavailable = |_: &str| Err(ureq::Error::StatusCode(500).into());
+
+        ingest(&archive, unavailable, |path| {
+            Ok(match path {
+                "beststories.json" => b"[42]".to_vec(),
+                "item/42.json" => br#"{"id":42,"type":"story","time":1798171200,
+                    "title":"Ask HN: What are you building?","text":"<p>Any parsers?</p>"}"#
+                    .to_vec(),
+                _ => panic!("unexpected request: {path}"),
+            })
+        })?;
+        assert_eq!(index(&archive, &output)?.0, 1);
+        ingest(
+            &archive,
+            |path| {
+                Ok(if path == "s/demo01.json" {
+                    ONE.to_vec()
+                } else {
+                    br#"[{"short_id":"demo01"}]"#.to_vec()
+                })
+            },
+            unavailable,
+        )?;
+        assert_eq!(index(&archive, &output)?.0, 2);
+        let index = Index::load(&fs::read(output)?).unwrap();
+        let cached = index.search("parsers", 0, false, 1);
+        assert_eq!(cached.hits[0].source, Source::HackerNews);
+        assert_eq!(cached.hits[0].domain, None);
+        assert_eq!(
+            index.search("continuations", 0, false, 1).hits[0].source,
+            Source::Lobsters
+        );
+        assert!(ingest(&archive, unavailable, unavailable).is_err());
+        Ok(())
     }
 
     #[test]
@@ -292,7 +550,7 @@ mod tests {
         let dir = tempdir()?;
         let archive = dir.path();
         let mut requests = Vec::new();
-        ingest(archive, |path| {
+        ingest_lobsters(archive, |path| {
             requests.push(path.to_owned());
             Ok(match path {
                 "newest.json" => br#"[{"short_id":"demo01"}]"#.to_vec(),
@@ -321,7 +579,7 @@ mod tests {
         let mut update: serde_json::Value = serde_json::from_slice(ONE)?;
         update["comments"][0]["comment_plain"] = "A fresh observation".into();
         let bytes = serde_json::to_vec(&update)?;
-        ingest(archive, |path| {
+        ingest_lobsters(archive, |path| {
             Ok(if path == "s/demo01.json" {
                 bytes.clone()
             } else {
@@ -346,7 +604,7 @@ mod tests {
         let dir = tempdir()?;
         let archive = dir.path();
         let poll = |bytes: &[u8]| {
-            ingest(archive, |path| {
+            ingest_lobsters(archive, |path| {
                 Ok(if path == "s/demo01.json" {
                     bytes.to_vec()
                 } else {
@@ -363,8 +621,17 @@ mod tests {
         assert!(poll(TWO).is_err());
         assert!(poll(b"{}").is_err());
         assert_eq!(fs::read(file)?, ONE);
+
+        for invalid in [HN, r#"{"id":7,"type":"story","title":"Missing time"}"#] {
+            let result = ingest_hacker_news(archive, |path| match path {
+                "beststories.json" => Ok(b"[7]".to_vec()),
+                "item/7.json" => Ok(invalid.as_bytes().to_vec()),
+                _ => panic!("unexpected request: {path}"),
+            });
+            assert!(result.is_err());
+        }
         let output = archive.join("index.bin");
-        index(archive, &output)?;
+        assert_eq!(index(archive, &output)?.0, 1);
         let original = fs::read(&output)?;
         fs::write(archive.join("bad.json"), b"not json")?;
         assert!(index(archive, &output).is_err());

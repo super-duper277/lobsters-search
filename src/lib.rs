@@ -13,11 +13,22 @@ use text::Address;
 
 pub use query::{Hit, Results};
 
-const MAGIC: &[u8] = b"LBST\x02";
+const MAGIC: &[u8] = b"LBST\x03";
 const MAX_DECOMPRESSED: usize = 256 * 1024 * 1024;
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    #[default]
+    Lobsters,
+    HackerNews,
+}
 
 #[derive(Serialize, Deserialize)]
 struct Discussion {
+    source: Source,
     short_id: String,
     title: String,
     created_at: i64,

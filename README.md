@@ -1,7 +1,7 @@
-# Lobsters Search
+# Lobsters & Hacker News Search
 
-A static, English-language search engine for Lobsters discussions. A native Rust CLI
-collects stories and builds a compressed index. The site loads that index once and
+A static, English-language search engine for Lobsters discussions and Hacker News
+best stories. A native Rust CLI builds one compressed index. The site loads it once and
 searches it in a WebAssembly worker. No query API, database, or scheduled service
 is required. Queries live in the URL fragment, not in requests to the host.
 
@@ -23,7 +23,7 @@ python -m http.server 8000 --bind 127.0.0.1 --directory dist
 
 Open http://127.0.0.1:8000/ (use `python3` where appropriate, or any static
 HTTP server with Wasm support). Try `golang 1.29`, `blood.example`, `blodo`,
-or `bytecode`. The four test stories and IDs are fictional; their links are for
+or `bytecode`. The five test stories and IDs are fictional; their links are for
 testing, not real discussions. Replace the sample index before publishing.
 
 ## Collect and index real discussions
@@ -36,19 +36,29 @@ cargo run --release --locked -- ingest --data data
 cargo run --release --locked -- index --data data
 ```
 
-1. **Ingest** reads `newest.json` and `hottest.json`, deduplicates their
-   short IDs, and fetches `https://lobste.rs/s/<short_id>.json` once per ID.
-   Each detail response already contains the story and its comments. It saves the
-   complete, unmodified JSON under `YYYY/MM/DD/<short_id>.json` using the story's
-   UTC creation date. A repeat poll replaces changed snapshots, even if the comment
-   count is unchanged. Stories leaving both feeds stay on disk but stop refreshing.
-   There is no deletion, backfill, or polling loop. A missing story (404/410)
-   is skipped. Other failures stop the run; previously saved files survive
-   and the next run can retry.
+1. **Ingest** polls both sites in parallel. Each collector makes one request at
+   a time and saves raw JSON under the story's UTC creation date.
+
+   **Lobsters** combines `newest.json` and `hottest.json` and fetches
+   `https://lobste.rs/s/<short_id>.json` once per distinct ID per poll. The
+   response includes comments. Changed snapshots replace `YYYY/MM/DD/<short_id>.json`.
+   Stories that leave both feeds stay in the archive but stop refreshing.
+
+   **Hacker News** reads `https://hacker-news.firebaseio.com/v0/beststories.json`
+   and requests `item/<id>.json` only for IDs not already in the archive.
+   Keep the `YYYY/MM/DD/hn-<id>.json` filenames: they identify the source and
+   let the collector skip known stories without a separate cache. Only live
+   stories are saved. The index uses the title, story text, link, time, ID and
+   first observed score. The collector never follows comment IDs.
+
+   Missing items (404/410) are skipped. If one collector fails, `ingest` logs
+   a warning and lets the refresh script rebuild from both new and previously
+   saved stories. If both fail, it exits unsuccessfully before publication.
 2. **Index** is offline. It recursively reads non-hidden `.json` files, including
    historical snapshots in the same format, and atomically replaces `dist/index.bin`
    (or `--output PATH`). Empty archives, malformed stories, and duplicate IDs
-   fail without replacing a good index. Keep one current snapshot per ID.
+   within one source fail without replacing a good index. The same article can
+   have separate discussions on both sites.
 3. **Build the site** with `cargo run --locked -p build-web`. This writes the page,
    worker, JavaScript bindings, and Wasm to `dist` without touching `index.bin`.
    Rebuild the site when the code changes, not for each data refresh.
@@ -61,7 +71,7 @@ supplies the schedule and calls one script to refresh and publish.
 
 ### Request limits
 
-Both feeds and all story requests share one synchronous client. It waits **three
+The Lobsters feeds and story requests share one client. It waits **three
 seconds after each response**, including after a skipped story. Two non-overlapping
 25-story feeds take 52 requests, or about 2.5 minutes plus network time.
 The [published per-IP limits](https://github.com/lobsters/lobsters/blob/main/config/initializers/rack_attack.rb)
@@ -69,7 +79,11 @@ are 4/second, 30/minute, 100/10 minutes and 400/hour. The client waits longer
 if a single run would exceed either longer window. Don't overlap runs or run
 other collectors on the same IP without accounting for their traffic.
 
-HTTP 429 ends the entire poll immediately, with no automatic retry. The CLI
+The [Hacker News API](https://github.com/HackerNews/API) currently lists no rate
+limit. Its separate client waits **one second after each response**, including
+the best stories list.
+
+HTTP 429 stops only the affected collector, with no automatic retry. The CLI
 reports `Retry-After` and `RateLimit-Reset` when present. Wait for the server's
 reset before starting another run.
 
@@ -226,8 +240,8 @@ tail -f "$HOME/Library/Logs/lobsters-search.log"
   `Deployment requested:` link to check whether **Publish search** succeeded.
 - A nonzero exit status means the script failed. Look above the exit line for
   the error.
-- `Warning:` can appear even on success. A failed archive commit or push
-  doesn't block index publication.
+- `Warning:` can appear even on success. One site may have failed to refresh,
+  or the archive commit or push may have failed. Check the message for details.
 - `Another refresh is running.` means the script skipped an overlapping run.
 
 If a scheduled run is missing, check the automation in Shortcuts. A Shortcut
@@ -236,7 +250,7 @@ that never starts or a script that exits before logging begins leaves no entry.
 ### 7. Troubleshoot and maintain
 
 Check **Settings > Pages** for the live URL.
-If ingest or indexing fails, nothing is uploaded. GitHub CLI's `--clobber` removes
+If both collectors fail or indexing fails, nothing is uploaded. GitHub CLI's `--clobber` removes
 the old asset before uploading its replacement; a failed upload can leave the
 release without an asset, but the previously deployed site stays live. Fix the
 error and rerun the job. If only deployment failed, rerun **Publish search**
@@ -244,8 +258,8 @@ in Actions without polling again.
 
 After changing code, pull on the Mac and rerun the installer. For a separate
 public repo, rerun the export and commit and push the updated public files
-**before** reinstalling, especially when the index format changes. The score-aware
-index requires the matching new Wasm module. Existing JSON needs no migration.
+**before** reinstalling, especially when the index format changes. The combined
+index requires the matching new Wasm module. Existing Lobsters JSON needs no migration.
 
 To stop scheduled refreshes, disable the Shortcuts automations. This leaves
 the local archive and previously deployed site untouched.
@@ -260,16 +274,17 @@ matching comment for comment-only hits. Deleted and moderated comments are skipp
   then the same host and related subdomains. Scheme, `www.`, trailing slashes,
   fragments, tracking parameters, and query parameter order are ignored.
   Other query parameters are retained.
-- Words match titles, tags, URL components, descriptions, and comments. Use
+- Words match titles, URL components, story text, and Lobsters tags and comments. Use
   `YYYY-MM-DD` for a UTC story or comment date. Alphabetic terms of four or more
   letters support prefixes. Unknown words of 4-24 letters also allow a single
   edit or transposition. Short names and version numbers stay exact.
 - Best match weights fields, word rarity, and query coverage. A fresh match gets
   up to 3.5 times its base score; the bonus halves every three days. Comment hits
   use the matching comment's time. **Newest first** sorts by story creation time.
-  The displayed points are the story's Lobsters score at its last refresh, not a
-  ranking factor. Older snapshots with no score omit the points label. Each result
-  opens the original Lobsters thread, not the external article.
+  Points show the last refresh for Lobsters and the first observation for
+  Hacker News. They don't affect ranking. Stories without scores omit the
+  points label. Each result names its source and opens that site's discussion,
+  not the external article. Comment counts appear only for Lobsters.
 
 The whole index must fit in the browser. The current format caps the decompressed
 payload at 256 MiB. For a large archive, point the indexer at a smaller date subtree.

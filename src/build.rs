@@ -2,18 +2,20 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use fst::MapBuilder;
 use serde::Deserialize;
 
 use crate::{
-    Discussion, Field, MAGIC, MAX_DECOMPRESSED, Posting, StoredIndex,
+    Discussion, Field, MAGIC, MAX_DECOMPRESSED, Posting, Source, StoredIndex,
     text::{Address, words},
 };
 
 #[derive(Deserialize)]
 pub struct Story {
+    #[serde(skip)]
+    pub source: Source,
     pub short_id: String,
     pub created_at: DateTime<Utc>,
     title: String,
@@ -24,6 +26,22 @@ pub struct Story {
     #[serde(default)]
     tags: Vec<String>,
     comments: Vec<Comment>,
+}
+
+#[derive(Deserialize)]
+struct HackerNewsItem {
+    id: u64,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    deleted: bool,
+    #[serde(default)]
+    dead: bool,
+    time: Option<i64>,
+    title: Option<String>,
+    score: Option<i32>,
+    url: Option<String>,
+    text: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -45,6 +63,34 @@ impl Story {
         ensure!(valid_id(&story.short_id), "invalid Lobsters short_id");
         ensure!(!story.title.trim().is_empty(), "missing story title");
         Ok(story)
+    }
+
+    pub fn parse_hacker_news(bytes: &[u8], id: u64) -> Result<Option<Self>> {
+        let Some(item) = serde_json::from_slice::<Option<HackerNewsItem>>(bytes)? else {
+            return Ok(None);
+        };
+        ensure!(item.id == id && id > 0, "unexpected Hacker News item ID");
+        if item.deleted || item.dead || item.kind.as_deref() != Some("story") {
+            return Ok(None);
+        }
+        let title = body(None, item.title);
+        ensure!(!title.trim().is_empty(), "missing story title");
+        let created_at = item
+            .time
+            .and_then(|time| DateTime::from_timestamp(time, 0))
+            .context("missing or invalid Hacker News timestamp")?;
+        Ok(Some(Self {
+            source: Source::HackerNews,
+            short_id: id.to_string(),
+            created_at,
+            title,
+            score: item.score,
+            url: item.url,
+            description: item.text,
+            description_plain: None,
+            tags: Vec::new(),
+            comments: Vec::new(),
+        }))
     }
 }
 
@@ -71,7 +117,7 @@ fn body(plain: Option<String>, html: Option<String>) -> String {
 
 #[derive(Default)]
 pub struct Builder {
-    ids: HashSet<String>,
+    ids: HashSet<(Source, String)>,
     discussions: Vec<Discussion>,
     terms: BTreeMap<String, Vec<Posting>>,
 }
@@ -79,8 +125,9 @@ pub struct Builder {
 impl Builder {
     pub fn add(&mut self, story: Story) -> Result<()> {
         ensure!(
-            self.ids.insert(story.short_id.clone()),
-            "duplicate story {}",
+            self.ids.insert((story.source, story.short_id.clone())),
+            "duplicate {:?} story {}",
+            story.source,
             story.short_id
         );
         let discussion = u32::try_from(self.discussions.len())?;
@@ -120,6 +167,7 @@ impl Builder {
             }
         }
         self.discussions.push(Discussion {
+            source: story.source,
             short_id: story.short_id,
             title: story.title,
             created_at: story.created_at.timestamp(),

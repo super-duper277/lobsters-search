@@ -2,7 +2,7 @@ use fst::{IntoStreamer, Streamer, automaton::Levenshtein};
 use serde::Serialize;
 
 use crate::{
-    Discussion, Field, Index,
+    Discussion, Field, Index, Source,
     text::{Address, words},
 };
 
@@ -14,13 +14,14 @@ pub struct Results<'a> {
 
 #[derive(Serialize)]
 pub struct Hit<'a> {
+    pub source: Source,
     pub short_id: &'a str,
     pub title: &'a str,
     pub created_at: i64,
     pub domain: Option<&'a str>,
     pub tags: &'a [String],
     pub score: Option<i32>,
-    pub comment_count: u32,
+    pub comment_count: Option<u32>,
     pub comment_match: Option<i64>,
 }
 
@@ -180,6 +181,7 @@ impl Index {
                     .then(newest)
             }
             .then_with(|| a.discussion.short_id.cmp(&b.discussion.short_id))
+            .then_with(|| a.discussion.source.cmp(&b.discussion.source))
         });
         let total = ranked.len();
         let hits = ranked
@@ -188,13 +190,14 @@ impl Index {
             .map(|rank| {
                 let doc = rank.discussion;
                 Hit {
+                    source: doc.source,
                     short_id: &doc.short_id,
                     title: &doc.title,
                     created_at: doc.created_at,
                     domain: doc.address.as_ref().map(|a| a.host.as_str()),
                     tags: &doc.tags,
                     score: doc.score,
-                    comment_count: doc.comment_count,
+                    comment_count: (doc.source == Source::Lobsters).then_some(doc.comment_count),
                     comment_match: rank.comment_at,
                 }
             })

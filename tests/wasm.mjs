@@ -22,7 +22,16 @@ const recent = first("");
 assert.equal(recent.total, count);
 assert.equal(recent.hits.length, 1);
 const [story] = recent.hits;
+assert.ok(["lobsters", "hacker_news"].includes(story.source));
 assert.ok(story.score === null || Number.isInteger(story.score));
+if (story.source === "hacker_news") {
+  assert.equal(story.comment_count, null);
+  assert.equal(story.comment_match, null);
+} else {
+  assert.ok(Number.isInteger(story.comment_count));
+}
 const day = new Date(story.created_at * 1000).toISOString().slice(0, 10);
-assert.equal(first(day).hits[0].short_id, story.short_id);
+const [dated] = first(day).hits;
+assert.equal(dated.source, story.source);
+assert.equal(dated.short_id, story.short_id);
 console.log("Wasm loaded and searched " + count + " discussions.");
