@@ -27,6 +27,7 @@ commit_archive() (
     cd "$archive" || return 1
     if [[ ! -e .git ]]; then
         git init -q -b main || return 1
+        git remote add origin "https://github.com/$archive_repo.git" || return 1
     fi
 
     # Limit both staging and committing to snapshots, even if other files are staged.
@@ -43,13 +44,11 @@ commit_archive() (
 
 push_archive() (
     cd "$archive" || return 1
-    local expected="https://github.com/$archive_repo" origin
-    if ! git remote get-url origin >/dev/null 2>&1; then
-        git remote add origin "$expected.git" || return 1
-    fi
+    local origin
     origin=$(git remote get-url --push --all origin) || return 1
-    if [[ ${origin%.git} != "$expected" ]]; then
-        echo "Skipping archive push: expected a single HTTPS origin at $expected.git." >&2
+    origin=${origin%.git}
+    if [[ $origin != "https://github.com/$archive_repo" && $origin != "https://$account@github.com/$archive_repo" ]]; then
+        echo "Skipping archive push: the push URL for origin must point to $archive_repo over HTTPS." >&2
         return 1
     fi
     if [[ $(gh api "repos/$archive_repo" --jq .private) != true ]]; then

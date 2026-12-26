@@ -161,18 +161,19 @@ plain text file, fix Keychain access before using the automation.
 
 ### 4. Prepare the private archive
 
-Create an **empty private** repository named `lobsters-search-data` under the
-configured GitHub login. If using a fine-grained PAT, grant that same token
-access to both repositories, with **Contents: Read and write** on the archive.
-The push uses the verified GitHub CLI login without changing global Git settings.
+Use your existing private `lobsters-search-data` checkout at
+`$HOME/lobsters-search-data`. Keep its HTTPS `origin` with or without the login,
+for example `https://super-duper277@github.com/super-duper277/lobsters-search-data.git`.
+The script uses the same GitHub CLI login for the push. A fine-grained PAT needs
+**Contents: Read and write** access to the archive as well as the program repo.
 
-After a successful poll, `scripts/refresh.sh` initializes Git in the existing
-`$HOME/lobsters-search-data` directory if needed and commits changed
-`YYYY/MM/DD/*.json` snapshots with a UTC timestamp. After requesting deployment,
-it adds a missing `origin` and pushes to `https://github.com/LOGIN/lobsters-search-data.git`.
-It skips the push if the destination differs or GitHub cannot confirm it is private.
-If the remote already has history, start with a clone and copy the year directories
-into it instead of creating an unrelated history.
+For a new archive, create an empty private `lobsters-search-data` repository
+under the configured login. The script sets up Git and `origin` only if the
+local directory isn't a checkout yet. If the remote has history, clone it first.
+
+After each successful poll, `scripts/refresh.sh` commits changed `YYYY/MM/DD/*.json`
+snapshots with a UTC timestamp. After requesting deployment, it pushes to
+`origin` only if the target is the expected private archive.
 
 Archive failures are logged but don't block publication. Every successful
 deployment request retries pending commits, even if the data hasn't changed.
