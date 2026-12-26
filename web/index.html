@@ -76,7 +76,7 @@ html[data-theme="dark"] {
     }
     main { max-width: 880px; margin: 0 auto; padding: 56px 32px 32px; }
     h1, h2, h3, p, ol { margin: 0; }
-    header, form, .field, .toolbar, .heading, footer, #home, button, .meta, .points, .comments {
+    header, form, .field, .toolbar, .filters, .heading, footer, #home, button, .meta, .points, .comments {
       display: flex; align-items: center; gap: 8px;
     }
     header, .toolbar, .heading, footer { justify-content: space-between; }
@@ -117,6 +117,7 @@ html[data-theme="dark"] {
     #help p + p { margin-top: 8px; }
     code, .match { color: var(--cp-accent); }
     .toolbar { min-height: 36px; margin: 28px 0 8px; }
+    .toolbar, .filters { flex-wrap: wrap; }
     h2 { font-size: 1rem; font-weight: 600; }
     select {
       background: var(--cp-bg-elevated); border: 1px solid var(--cp-border);
@@ -201,17 +202,24 @@ html[data-theme="dark"] {
     <aside id="help" hidden>
       <p>Find a discussion by its ID or paste its Lobsters or Hacker News discussion link.</p>
       <p>Paste an article URL to find the same link first, or try a domain like <code>go.dev</code> for related pages.</p>
-      <p>Search titles, links, and story text on both sites. Lobsters results also include tags and comments. Hacker News covers best stories only.</p>
+      <p>Choose Both sites, Lobsters, or Hacker News to filter the homepage and search results. Search covers titles, links, and story text, plus Lobsters tags and comments. Hacker News covers best stories only.</p>
       <p>Use <code>YYYY-MM-DD</code> for a story or comment date in UTC. Best match favors recent discussions.</p>
       <p>Press <code>/</code> to search or <code>Esc</code> to return home. Home shows the first five Lobsters hottest and Hacker News best stories from the last refresh of each site, newest first.</p>
     </aside>
     <noscript>Enable JavaScript and WebAssembly to search this index.</noscript>
     <div class="toolbar">
       <h2 id="summary" role="status">Loading discussions&hellip;</h2>
-      <select id="order" aria-label="Sort discussions" hidden>
-        <option value="best">Best match</option>
-        <option value="newest">Newest first</option>
-      </select>
+      <div class="filters">
+        <select id="source" aria-label="Filter by source">
+          <option value="both">Both sites</option>
+          <option value="lobsters">Lobsters</option>
+          <option value="hacker_news">Hacker News</option>
+        </select>
+        <select id="order" aria-label="Sort discussions" hidden>
+          <option value="best">Best match</option>
+          <option value="newest">Newest first</option>
+        </select>
+      </div>
     </div>
     <p id="message" hidden></p>
     <ol id="results" aria-label="Discussions"></ol>
@@ -257,6 +265,7 @@ html[data-theme="dark"] {
   <script type="module">
     const byId = id => document.getElementById(id);
     const input = byId("q");
+    const source = byId("source");
     const order = byId("order");
     const summary = byId("summary");
     const message = byId("message");
@@ -323,7 +332,7 @@ html[data-theme="dark"] {
       ready = false;
       summary.textContent = "Search unavailable";
       results.replaceChildren();
-      order.hidden = more.hidden = true;
+      source.hidden = order.hidden = more.hidden = true;
       message.hidden = false;
       message.textContent = reason + " Reload the page to try again.";
     }
@@ -336,10 +345,11 @@ html[data-theme="dark"] {
       byId("shortcut").hidden = !!input.value;
       if (!ready) return;
       const newest = order.value === "newest";
-      const request = { id: ++revision, query, newest, limit };
+      const request = { id: ++revision, query, newest, limit, source: source.value };
       timer = setTimeout(() => {
         const hash = new URLSearchParams();
         if (query) hash.set("q", query);
+        if (request.source !== "both") hash.set("source", request.source);
         if (query && newest) hash.set("sort", "newest");
         const url = new URL(location.href);
         url.hash = hash.toString();
@@ -351,12 +361,15 @@ html[data-theme="dark"] {
     function restore() {
       const params = new URLSearchParams(location.hash.slice(1));
       input.value = (params.get("q") || "").slice(0, input.maxLength);
+      const site = params.get("source");
+      source.value = site === "lobsters" || site === "hacker_news" ? site : "both";
       order.value = params.get("sort") === "newest" ? "newest" : "best";
       search();
     }
 
     function clearSearch() {
       input.value = "";
+      source.value = "both";
       order.value = "best";
       input.focus();
       search();
@@ -369,7 +382,7 @@ html[data-theme="dark"] {
     };
     input.oninput = () => search(120);
     document.querySelector("form").onsubmit = event => { event.preventDefault(); search(); };
-    order.onchange = () => search();
+    source.onchange = order.onchange = () => search();
     more.onclick = () => { limit += pageSize; search(0, true); };
     byId("clear").onclick = clearSearch;
     byId("help-toggle").onclick = event => {
@@ -406,7 +419,9 @@ html[data-theme="dark"] {
       results.replaceChildren(...hits.map(result));
       more.hidden = hits.length === total;
       message.hidden = total > 0;
-      if (!total) message.textContent = "No matches. Try fewer keywords or just the domain name.";
+      if (!total) message.textContent = source.value === "both"
+        ? "No matches. Try fewer keywords or just the domain name."
+        : "No matches from this site. Try searching both sites.";
     };
   </script>
 </body>

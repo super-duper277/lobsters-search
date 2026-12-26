@@ -10,8 +10,8 @@ try {
   const wasm = new URL("./search_bg.wasm", import.meta.url);
   const [, bytes] = await Promise.all([init({ module_or_path: wasm }), loadIndex()]);
   const engine = new Engine(bytes);
-  self.onmessage = ({ data: { id, query, newest, limit } }) => {
-    const results = engine.search(query, Date.now() / 1000, newest, limit);
+  self.onmessage = ({ data: { id, query, newest, limit, source } }) => {
+    const results = engine.search(query, Date.now() / 1000, newest, limit, source);
     self.postMessage({ id, ...JSON.parse(results) });
   };
   self.postMessage({ count: engine.count });

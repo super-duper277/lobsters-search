@@ -14,8 +14,8 @@ globalThis.self = { postMessage(message) { reply = message; } };
 await import("../dist/worker.js");
 assert.ok(!reply.error, reply.error);
 const { count } = reply;
-const search = (query, limit = 10) => {
-  self.onmessage({ data: { query, newest: false, limit, id: 1 } });
+const search = (query, source = "both", limit = 10) => {
+  self.onmessage({ data: { query, source, newest: false, limit, id: 1 } });
   return reply;
 };
 const home = search("");
@@ -26,7 +26,11 @@ const sites = {
   hacker_news: "https://news.ycombinator.com/item?id=",
 };
 for (const source of Object.keys(sites)) {
-  const ids = home.hits.filter(hit => hit.source === source).map(hit => hit.short_id);
+  const expected = home.hits.filter(hit => hit.source === source);
+  const filtered = search("", source);
+  assert.equal(filtered.total, expected.length);
+  assert.deepEqual(filtered.hits, expected);
+  const ids = expected.map(hit => hit.short_id);
   assert.ok(ids.length <= 5);
   assert.equal(new Set(ids).size, ids.length);
 }
@@ -49,6 +53,6 @@ for (const story of home.hits) {
 }
 const [first] = home.hits;
 const day = new Date(first.created_at * 1000).toISOString().slice(0, 10);
-const dated = search(day, count);
+const dated = search(day, "both", count);
 assert.ok(dated.hits.some(hit => hit.source === first.source && hit.short_id === first.short_id));
 console.log("Wasm loaded and searched " + count + " discussions.");

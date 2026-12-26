@@ -41,8 +41,17 @@ def check_search(page: Page, story_id: str, thread: str, home_selector: str):
     expect(link, f"Missing result for {thread}{story_id}").to_be_visible()
     print(f"Found {thread}{story_id}")
 
+    source = page.get_by_role("combobox", name="Filter by source")
+    expect(source).to_have_value("both")
+    site, other = ("Hacker News", "Lobsters") if thread == HN_THREAD else ("Lobsters", "Hacker News")
+    source.select_option(label=other)
+    expect(link).to_have_count(0)
+    source.select_option(label=site)
+    expect(link).to_be_visible()
+
     page.locator(home_selector).click()
     expect(box).to_have_value("")
+    expect(source).to_have_value("both")
     expect(page).to_have_url(SITE)
     expect(page.locator("#order")).to_be_hidden()
 

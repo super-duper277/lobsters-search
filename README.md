@@ -258,7 +258,22 @@ tail -f "$HOME/Library/Logs/lobsters-search.log"
 If a scheduled run is missing, check the automation in Shortcuts. A Shortcut
 that never starts or a script that exits before logging begins leaves no entry.
 
-### 7. Check the published site from a second Shortcut
+### 7. Check the published site
+
+`tests/e2e.py` opens the [Hacker News best page](https://news.ycombinator.com/best)
+and [Lobsters front page](https://lobste.rs/) in headless Chrome. For each
+site it searches the [published app](https://super-duper277.github.io/lobsters-search/)
+via `#q=<first story ID>` and checks that the source filter hides and restores
+the exact discussion link. It returns home via the icon and title, verifies
+that the filter resets to **Both sites**, and checks five distinct stories per site, newest
+first, with at least one story from **each** site's current first page.
+It does not read the private archive, use the feed APIs, or need GitHub credentials.
+
+This is a strict freshness check: even a healthy deployment can fail if a new
+story reaches first place after the poll. Compare the logged ID with the last
+refresh time and the **Publish search** workflow before diagnosing an outage.
+
+#### macOS Shortcut alerts
 
 After deploying the new index and web app, make sure the Mac has **Google Chrome**
 and **Python 3.9 or newer**. Set up Playwright once in Terminal:
@@ -273,29 +288,40 @@ python3 -m venv .venv
 In a separate Shortcut, add **Run Shell Script** with:
 
 ```sh
-/bin/bash "$HOME/lobsters-search/scripts/check-site.sh"
+/bin/bash "$HOME/lobsters-search/scripts/check-site.sh" --shortcut
 ```
+
+Shortcuts automatically makes the script's standard output available as
+**Shell Script Result**. No **Set Variable** action is needed.
+
+1. Add **If** immediately after **Run Shell Script**. Choose **Shell Script Result**
+   **contains** `FAIL`. If **contains** is missing, set the variable's type to **Text**.
+2. Inside **If**, add **Show Notification** and optionally **Speak Text**. Use
+   **Shell Script Result** as the text for both. Leave **Otherwise** empty.
+
+With `--shortcut`, the script prints just `OK` or `FAIL: <reason>` and exits
+successfully in both cases so the **If** action runs. Without the flag it prints
+the full check and exits nonzero on failure.
 
 For the schedule above, run the check at **01:00, 07:00, 13:00 and 19:00**.
 It runs once per invocation and does not wait an hour itself.
 
-`tests/e2e.py` opens the [Hacker News best page](https://news.ycombinator.com/best)
-and [Lobsters front page](https://lobste.rs/) in headless Chrome. For each
-site it searches the [published app](https://super-duper277.github.io/lobsters-search/)
-via `#q=<first story ID>` and checks the exact discussion link. It returns home
-via the icon and title and verifies five distinct stories per site, newest
-first, with at least one story from **each** site's current first page.
-It does not read the private archive, use the feed APIs, or need GitHub credentials.
-
-Failures return a nonzero exit status to Shortcuts. Review the log with:
+Both modes append full diagnostics to the same log:
 
 ```sh
 tail -n 80 "$HOME/Library/Logs/lobsters-search-check.log"
 ```
 
-This is a strict freshness check: even a healthy deployment can fail if a new
-story reaches first place after the poll. Compare the logged ID with the last
-refresh time and the **Publish search** workflow before diagnosing an outage.
+#### Daily GitHub Actions check
+
+[Check published search](.github/workflows/check-site.yml) runs the same test
+independently of the Mac, ingestion and deployment. Once on the default branch,
+it is scheduled daily at **21:00 Seattle time** (`America/Los_Angeles`, including
+daylight saving time). GitHub may delay the start when runners are busy.
+
+To run it manually, select **Actions > Check published search > Run workflow**.
+The workflow runs the Python test directly, so a failed check fails the job
+and its diagnostics appear in the Actions log. It never republishes the site.
 
 ### 8. Troubleshoot and maintain
 
@@ -321,9 +347,13 @@ The index maps a sorted finite-state dictionary to per-discussion posting lists.
 The builder keeps the strongest field per word and discussion, using the latest
 matching comment for comment-only hits. Deleted and moderated comments are skipped.
 
+- Choose **Both sites** (default), **Lobsters**, or **Hacker News** above the
+  results. The selection also filters the homepage. Shared searches keep the
+  filter, e.g. `#q=blood&source=hacker_news`. Click the logo or site title to
+  reset the query, source, and sort order.
 - Enter a full story ID such as `uxh33q` or `51039205` to find it on either
-  site. If both sites have the same ID, both discussions appear. A discussion
-  URL restricts lookup to its own site, e.g. `https://lobste.rs/s/uxh33q`
+  site. If both sites have the same ID, both discussions appear by default.
+  A discussion URL restricts lookup to its own site, e.g. `https://lobste.rs/s/uxh33q`
   (with or without the title slug) or `https://news.ycombinator.com/item?id=51039205`.
 - Paste an article link for normalized exact matches first, then parent or child paths,
   then the same host and related subdomains. Scheme, `www.`, trailing slashes,

@@ -28,6 +28,10 @@ pub struct Hit<'a> {
 }
 
 impl Discussion {
+    fn matches_source(&self, filter: Option<Source>) -> bool {
+        filter.is_none_or(|source| self.source == source)
+    }
+
     fn hit(&self, comment_match: Option<i64>) -> Hit<'_> {
         Hit {
             source: self.source,
@@ -44,10 +48,16 @@ impl Discussion {
 }
 
 impl<'a> Results<'a> {
-    fn selected(docs: impl ExactSizeIterator<Item = &'a Discussion>, limit: usize) -> Self {
+    fn selected(
+        docs: impl Iterator<Item = &'a Discussion>,
+        limit: usize,
+        filter: Option<Source>,
+    ) -> Self {
+        let mut docs = docs.filter(|doc| doc.matches_source(filter));
+        let hits: Vec<_> = docs.by_ref().take(limit).map(|doc| doc.hit(None)).collect();
         Self {
-            total: docs.len(),
-            hits: docs.take(limit).map(|doc| doc.hit(None)).collect(),
+            total: hits.len() + docs.count(),
+            hits,
         }
     }
 }
@@ -154,10 +164,21 @@ impl Index {
     }
 
     pub fn search(&self, query: &str, now: i64, newest_first: bool, limit: usize) -> Results<'_> {
+        self.search_filtered(query, now, newest_first, limit, None)
+    }
+
+    pub fn search_filtered(
+        &self,
+        query: &str,
+        now: i64,
+        newest_first: bool,
+        limit: usize,
+        filter: Option<Source>,
+    ) -> Results<'_> {
         let query = query.trim();
         if query.is_empty() {
             let home = self.home.iter().map(|&i| &self.discussions[i as usize]);
-            return Results::selected(home, limit);
+            return Results::selected(home, limit, filter);
         }
         let address = Address::parse(query);
         if let Some((source, id)) = address.as_ref().and_then(Address::discussion) {
@@ -165,7 +186,7 @@ impl Index {
                 .discussions
                 .iter()
                 .find(|doc| doc.source == source && doc.short_id.eq_ignore_ascii_case(id));
-            return Results::selected(doc.into_iter(), limit);
+            return Results::selected(doc.into_iter(), limit, filter);
         }
         // A bare ID may exist on both sites. Unknown IDs are still ordinary search terms.
         if query.len() <= 32 && query.bytes().all(|b| b.is_ascii_alphanumeric()) {
@@ -176,7 +197,7 @@ impl Index {
                 .collect();
             if !exact.is_empty() {
                 exact.sort_by_key(|doc| Reverse(doc.created_at));
-                return Results::selected(exact.into_iter(), limit);
+                return Results::selected(exact.into_iter(), limit, filter);
             }
         }
 
@@ -197,6 +218,9 @@ impl Index {
         let scores = self.score_words(&terms, now);
         let mut ranked = Vec::new();
         for (discussion, hit) in self.discussions.iter().zip(scores) {
+            if !discussion.matches_source(filter) {
+                continue;
+            }
             let url_priority = match (&address, &discussion.address) {
                 (Some(a), Some(b)) => a.priority(b),
                 _ => 0,

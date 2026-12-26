@@ -101,6 +101,43 @@ fn discussion_ids_and_permalinks_find_the_thread_not_mentions_or_its_article() {
 }
 
 #[test]
+fn source_filter_applies_before_counts_and_limits_even_for_shared_ids() {
+    let mut builder = Builder::default();
+    let mut story = Story::parse(include_bytes!("fixtures/demo01.json")).unwrap();
+    story.short_id = "900000001".into();
+    builder.add(story).unwrap();
+    builder
+        .add(Story::parse(include_bytes!("fixtures/demo02.json")).unwrap())
+        .unwrap();
+    let hn = Story::parse_hacker_news(include_bytes!("fixtures/hn-900000001.json"), 900000001)
+        .unwrap()
+        .unwrap();
+    builder.add(hn).unwrap();
+    let index = Index::load(&builder.finish().unwrap()).unwrap();
+
+    for (query, lobsters) in [
+        ("", 2),
+        ("blood", 2),
+        ("blood.example", 2),
+        ("900000001", 1),
+    ] {
+        let both = index.search(query, 0, true, 1);
+        assert_eq!(both.total, lobsters + 1, "{query}");
+        assert_eq!(both.hits[0].source, Source::HackerNews, "{query}");
+        for (source, total) in [(Source::Lobsters, lobsters), (Source::HackerNews, 1)] {
+            let results = index.search_filtered(query, 0, true, 1, Some(source));
+            assert_eq!(results.total, total, "{query}");
+            assert_eq!(results.hits.len(), 1, "{query}");
+            assert_eq!(results.hits[0].source, source, "{query}");
+        }
+    }
+    for query in ["demo02", "https://lobste.rs/s/900000001", "bytecode"] {
+        let results = index.search_filtered(query, 0, false, 10, Some(Source::HackerNews));
+        assert_eq!(results.total, 0, "{query}");
+    }
+}
+
+#[test]
 fn duplicate_story_cannot_redirect_the_homepage_to_an_invalid_entry() {
     let mut builder = Builder::default();
     let story = || Story::parse(include_bytes!("fixtures/demo01.json")).unwrap();
