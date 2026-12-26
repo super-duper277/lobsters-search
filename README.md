@@ -205,14 +205,37 @@ script explicitly dispatches **Publish search** on the default branch. The workf
 downloads the asset, loads it with Wasm, and deploys only `dist`. The browser fetches
 everything from Pages, without a GitHub token or cross-origin requests.
 
-### 6. Monitor and maintain
+### 6. Check refresh logs
+
+After checking its configuration, `scripts/refresh.sh` appends output and errors
+to `~/Library/Logs/lobsters-search.log`. Start and exit times are in UTC.
 
 ```sh
+# Summarize recent runs
+grep -E 'Starting refresh|Deployment requested|Warning:|Refresh exited|Another refresh' \
+  "$HOME/Library/Logs/lobsters-search.log" | tail -n 40
+
+# Read the last 100 lines, including error details
+tail -n 100 "$HOME/Library/Logs/lobsters-search.log"
+
+# Follow a run live (Ctrl+C to stop watching)
 tail -f "$HOME/Library/Logs/lobsters-search.log"
 ```
 
-A successful Mac job means deployment was requested. Check **Actions > Publish
-search** for deployment status and **Settings > Pages** for the live URL.
+- `Refresh exited with status 0` means the Mac requested deployment. Follow the
+  `Deployment requested:` link to check whether **Publish search** succeeded.
+- A nonzero exit status means the script failed. Look above the exit line for
+  the error.
+- `Warning:` can appear even on success. A failed archive commit or push
+  doesn't block index publication.
+- `Another refresh is running.` means the script skipped an overlapping run.
+
+If a scheduled run is missing, check the automation in Shortcuts. A Shortcut
+that never starts or a script that exits before logging begins leaves no entry.
+
+### 7. Troubleshoot and maintain
+
+Check **Settings > Pages** for the live URL.
 If ingest or indexing fails, nothing is uploaded. GitHub CLI's `--clobber` removes
 the old asset before uploading its replacement; a failed upload can leave the
 release without an asset, but the previously deployed site stays live. Fix the
