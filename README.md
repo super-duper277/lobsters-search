@@ -77,10 +77,10 @@ reset before starting another run.
 
 The Mac keeps the raw JSON in `$HOME/lobsters-search-data`. The installer creates
 that directory if needed. To include earlier history, copy the existing year
-directories into it before the first run. The scripts neither upload nor commit
-the raw files. The index and the site are public, even when the source repository
-is private. The index includes titles, scores, normalized links, tags, timestamps
-and searchable terms, not raw comment bodies or user profiles.
+directories into it before the first run. The refresh script backs up the raw
+files to a separate private repository. The index and site are public even if
+the source repository is private. The index includes titles, scores, normalized
+links, tags, timestamps and searchable terms, not raw comment bodies or user profiles.
 
 ### 1. Prepare the Mac
 
@@ -100,12 +100,12 @@ active account for your other projects. Only setup and app builds need Cargo.
 
 ### 2. Choose one destination for both releases and Pages
 
-**If your plan supports Pages from private repositories**, use
-`super-duper277/lobsters-search` directly. No second repo or local Wasm
+**If the source is public or your plan supports private-source Pages**, use
+`super-duper277/lobsters-search` directly. No separate site repo or local Wasm
 toolchain is needed. Actions builds the app and caches it separately from the index.
 
-**On GitHub Free**, keep the source private. In the intended browser profile,
-create an empty public repository named `super-duper277/lobsters-search-pages`.
+**To keep the source private on GitHub Free**, create an empty public repository
+named `super-duper277/lobsters-search-pages` using the intended GitHub account.
 From the private checkout, run the following once, using a new directory and
 your normal Git access to that account. The export copies only the prebuilt app,
 workflow and Wasm smoke test.
@@ -132,7 +132,7 @@ by hand. Immutable releases cannot replace assets.
 From `$HOME/lobsters-search`, run **one** command for the destination you selected:
 
 ```sh
-# Private repo with Pages support (the default):
+# Publish from the source repository (the default):
 bash scripts/install-macos.sh super-duper277/lobsters-search super-duper277
 # OR separate public site:
 bash scripts/install-macos.sh super-duper277/lobsters-search-pages super-duper277
@@ -154,15 +154,31 @@ dedicated GitHub CLI config directory under
 `GH_TOKEN` and `GITHUB_TOKEN`, requires Keychain-backed authentication, and checks
 the account returned by GitHub before uploading. It never runs `gh auth switch`.
 
-Only initial authorization needs a browser. Current GitHub CLI versions refresh
-supported expiring credentials automatically. If access is revoked or the login
-expires, rerun the same setup command. If `gh` warns that it fell back to a plain
-text file, fix Keychain access before using the automation. No certificate, SSH
-key, or token pasted into Shortcuts is needed. The CLI authorization belongs to
-the user, not a single repository. For a separate service identity with tightly
-scoped access, a GitHub App would use short-lived installation tokens instead.
+Shortcuts doesn't need a browser or a copy of the token. GitHub CLI refreshes
+supported OAuth credentials automatically. If you used a personal access token
+(PAT) instead, replace it when it expires. If `gh` warns that it fell back to a
+plain text file, fix Keychain access before using the automation.
 
-### 4. Create one Shortcut
+### 4. Prepare the private archive
+
+Create an **empty private** repository named `lobsters-search-data` under the
+configured GitHub login. If using a fine-grained PAT, grant that same token
+access to both repositories, with **Contents: Read and write** on the archive.
+The push uses the verified GitHub CLI login without changing global Git settings.
+
+After a successful poll, `scripts/refresh.sh` initializes Git in the existing
+`$HOME/lobsters-search-data` directory if needed and commits changed
+`YYYY/MM/DD/*.json` snapshots with a UTC timestamp. After requesting deployment,
+it adds a missing `origin` and pushes to `https://github.com/LOGIN/lobsters-search-data.git`.
+It skips the push if the destination differs or GitHub cannot confirm it is private.
+If the remote already has history, start with a clone and copy the year directories
+into it instead of creating an unrelated history.
+
+Archive failures are logged but don't block publication. Every successful
+deployment request retries pending commits, even if the data hasn't changed.
+There is no automatic pull or force push.
+
+### 5. Create one Shortcut
 
 Add **Run Shell Script** in macOS Shortcuts, select `/bin/bash`, and enter only:
 
@@ -188,7 +204,7 @@ script explicitly dispatches **Publish search** on the default branch. The workf
 downloads the asset, loads it with Wasm, and deploys only `dist`. The browser fetches
 everything from Pages, without a GitHub token or cross-origin requests.
 
-### 5. Monitor and maintain
+### 6. Monitor and maintain
 
 ```sh
 tail -f "$HOME/Library/Logs/lobsters-search.log"
